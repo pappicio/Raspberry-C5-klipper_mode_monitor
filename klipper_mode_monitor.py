@@ -945,37 +945,47 @@ from dashboard_server import DashboardHandler
 def detect_lan_networks():
     networks = []
 
+    private_networks = (
+        ipaddress.ip_network("10.0.0.0/8"),
+        ipaddress.ip_network("172.16.0.0/12"),
+        ipaddress.ip_network("192.168.0.0/16"),
+    )
+
+    excluded_prefixes = (
+        "docker", "veth", "virbr", "tun", "tap",
+        "wg", "tailscale", "zt", "ppp", "vpn",
+    )
+
     try:
-        routes = subprocess.run(
-            ["ip", "-4", "route", "show", "default"],
-            capture_output=True, text=True, check=True, timeout=5
+        interfaces = subprocess.check_output(
+            ["ip", "-o", "-4", "addr", "show", "up"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
         )
 
-        for route in routes.stdout.splitlines():
-            fields = route.split()
-            if "dev" not in fields:
+        for line in interfaces.splitlines():
+            fields = line.split()
+            if "inet" not in fields or len(fields) < 4:
                 continue
 
-            interface = fields[fields.index("dev") + 1]
+            interface_name = fields[1].rstrip(":").split("@", 1)[0].lower()
 
-            addresses = subprocess.run(
-                ["ip", "-o", "-4", "addr", "show", "dev", interface, "scope", "global"],
-                capture_output=True, text=True, check=True, timeout=5
+            if interface_name == "lo" or interface_name.startswith(excluded_prefixes):
+                continue
+
+            address = ipaddress.ip_interface(
+                fields[fields.index("inet") + 1]
             )
 
-            for line in addresses.stdout.splitlines():
-                fields = line.split()
-                if "inet" not in fields:
-                    continue
+            if address.ip.is_loopback:
+                continue
 
-                address = ipaddress.ip_interface(
-                    fields[fields.index("inet") + 1]
-                )
-                if not address.ip.is_loopback:
-                    networks.append(address.network)
+            if any(address.ip in network for network in private_networks):
+                networks.append(address.network)
 
     except (OSError, subprocess.SubprocessError, ValueError, IndexError) as exc:
-        log("Unable to detect LAN network automatically: %s" % exc)
+        log("Unable to detect LAN networks automatically: %s" % exc)
 
     result = tuple(dict.fromkeys(networks))
     log("Allowed LAN networks: %s" % (
