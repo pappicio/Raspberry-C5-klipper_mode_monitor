@@ -54,10 +54,6 @@ CREATOR_TEMP_URL = f"http://{CREATOR_IP}:{API_PORT}/api/pitemp/"
 
 MAX_TOOLCHANGES_SIZE = 4096
 
-ALLOWED_CLIENTS = {
-    CREATOR_IP,
-    "127.0.0.1"
-}
 # ============================================================
 # LOGGING
 # ============================================================
@@ -363,16 +359,20 @@ class ToolchangesHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def check_access(self):
+        try:
+            address = ipaddress.ip_address(self.client_address[0])
+            allowed = (
+                address.is_loopback
+                or any(address in network for network in LAN_NETWORKS)
+            )
+        except ValueError:
+            allowed = False
 
-        address = self.client_address[0]
-
-        if address not in ALLOWED_CLIENTS:
-
+        if not allowed:
             self.send_json(403, {
                 "success": False,
                 "error": "Access denied"
             })
-
             return False
 
         return True
@@ -994,7 +994,14 @@ def detect_lan_networks():
     return result
 
 
-LAN_NETWORKS = detect_lan_networks()
+LAN_NETWORKS = list(dict.fromkeys(
+    list(detect_lan_networks()) + [
+        ipaddress.ip_network("10.0.0.0/8"),
+        ipaddress.ip_network("172.16.0.0/12"),
+        ipaddress.ip_network("192.168.0.0/16"),
+        ipaddress.ip_network("%s/24" % CREATOR_IP, strict=False),
+    ]
+))
 
 
 class OpenCreatorHandler(FirmwareResHandler):
@@ -1004,7 +1011,6 @@ class OpenCreatorHandler(FirmwareResHandler):
             address = ipaddress.ip_address(self.client_address[0])
             allowed = (
                 address.is_loopback
-                or address == ipaddress.ip_address(CREATOR_IP)
                 or any(address in network for network in LAN_NETWORKS)
             )
         except ValueError:
