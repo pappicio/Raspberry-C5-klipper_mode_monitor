@@ -53,34 +53,40 @@ sudo -v
 
 SERVICE_DEST="/etc/systemd/system/$SERVICE_NAME"
 SUDOERS_FILE="/etc/sudoers.d/${APP_NAME}-${CURRENT_USER}"
-SUDOERS_MARKER="$APP_DIR/.sudoers-managed"
 USER_MARKER="$APP_DIR/.installed-user"
 
-log "Configuring Klipper restart permission..."
+log "Configuring restart permissions..."
+
+RULES=(
+    "/usr/bin/systemctl restart klipper.service"
+    "/usr/bin/systemctl restart --no-block KlipperScreen.service"
+)
 
 SUDO_LIST="$(sudo -n -l 2>/dev/null || true)"
+MISSING=0
 
-if grep -Eq 'NOPASSWD:.*(ALL|/usr/bin/systemctl restart klipper\.service)' <<< "$SUDO_LIST"; then
-    log "Existing passwordless permission is sufficient."
+if ! grep -Eq 'NOPASSWD:[[:space:]]*ALL([[:space:],]|$)' <<< "$SUDO_LIST"; then
+    for rule in "${RULES[@]}"; do
+        grep -Eq "NOPASSWD:.*${rule//./\\.}" <<< "$SUDO_LIST" || MISSING=1
+    done
+fi
+
+if [[ "$MISSING" -eq 0 ]]; then
+    log "Existing passwordless permissions are sufficient."
 else
-    if sudo test -e "$SUDOERS_FILE"; then
-        [[ -f "$SUDOERS_MARKER" ]] || fail "Unmanaged sudoers file exists: $SUDOERS_FILE"
-        [[ "$(cat "$SUDOERS_MARKER")" == "$SUDOERS_FILE" ]] || fail "Sudoers marker mismatch."
-    else
-        SUDOERS_TMP="$(mktemp)"
-        printf '%s ALL=(root) NOPASSWD: /usr/bin/systemctl restart klipper.service\n' \
-            "$CURRENT_USER" > "$SUDOERS_TMP"
+    SUDOERS_TMP="$(mktemp)"
+    for rule in "${RULES[@]}"; do
+        printf '%s ALL=(root) NOPASSWD: %s\n' "$CURRENT_USER" "$rule"
+    done > "$SUDOERS_TMP"
 
-        if ! sudo visudo -cf "$SUDOERS_TMP"; then
-            rm -f "$SUDOERS_TMP"
-            fail "Invalid sudoers rule."
-        fi
-
-        sudo install -o root -g root -m 0440 "$SUDOERS_TMP" "$SUDOERS_FILE"
+    if ! sudo visudo -cf "$SUDOERS_TMP"; then
         rm -f "$SUDOERS_TMP"
-        printf '%s\n' "$SUDOERS_FILE" > "$SUDOERS_MARKER"
-        log "Restricted Klipper restart permission installed."
+        fail "Invalid sudoers rule."
     fi
+
+    sudo install -o root -g root -m 0440 "$SUDOERS_TMP" "$SUDOERS_FILE"
+    rm -f "$SUDOERS_TMP"
+    log "Restart permissions installed."
 fi
 
 log "Preparing systemd service..."

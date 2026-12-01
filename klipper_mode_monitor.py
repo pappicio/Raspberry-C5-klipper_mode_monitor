@@ -695,6 +695,123 @@ def wait_for_mode_after_switch():
 
 
 # ============================================================
+# KLIPPERSCREEN WATCHDOG
+# ============================================================
+
+KS_CONF = os.path.join(os.path.expanduser("~"), "printer_data/config/KlipperScreen.conf")
+
+
+def klipperscreen_watchdog():
+    last_mode = None
+    same = 0
+    fails = 0
+    tries = 0
+
+    while True:
+        time.sleep(5)
+
+        try:
+            # KlipperScreen non installato: non fare nulla
+            if not os.path.isfile(KS_CONF) or subprocess.run(
+                ["systemctl", "cat", "KlipperScreen.service"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            ).returncode != 0:
+                last_mode, same, fails = None, 0, 0
+                continue
+
+            mode = get_mode(log_errors=False)
+            same = same + 1 if mode == last_mode else 1
+            last_mode = mode
+
+            # modo sconosciuto o non ancora stabile
+            if mode is None:
+                fails = 0
+                continue
+
+            if mode == "soc":
+                host, name = CREATOR_IP, "Creator 5 SOC"
+            else:
+                host, name = "127.0.0.1", "Creator 5 Tunneled"
+
+            # se Moonraker non risponde, non toccare nulla
+            try:
+                urllib.request.urlopen(
+                    "http://%s:7125/server/info" % host, timeout=5
+                ).close()
+            except OSError:
+                fails = 0
+                continue
+
+            with open(KS_CONF, "r", encoding="utf-8") as f:
+                conf = f.read()
+
+            match = re.search(r"(?m)^moonraker_host[ \t]*[:=][ \t]*(\S+)", conf)
+            if not match:
+                raise ValueError("moonraker_host non trovato")
+
+            changed = match.group(1) != host
+
+            if not changed:
+                if subprocess.run(
+                    ["systemctl", "is-active", "--quiet", "KlipperScreen"]
+                ).returncode != 0:
+                    fails = 0
+                    continue
+
+                pids = subprocess.run(
+                    ["pgrep", "-f", r"^[^ ]*python[0-9.]* [^ ]*KlipperScreen/screen\.py"],
+                    capture_output=True, text=True
+                ).stdout.split()
+
+                links = subprocess.run(
+                    ["ss", "-Htnp", "state", "established",
+                     "dst", host, "dport", "=", ":7125"],
+                    capture_output=True, text=True
+                ).stdout
+
+                if any("pid=%s," % pid in links for pid in pids):
+                    fails = 0
+                    tries = 0
+                    continue
+
+                fails += 1
+                if fails < 4 or tries >= 10:
+                    continue
+
+                tries += 1
+                log("KlipperScreen scollegato: tentativo %d di 10" % tries)
+
+            else:
+                tries = 0
+                new = re.sub(
+                    r"(?m)^(moonraker_host[ \t]*[:=][ \t]*)\S+",
+                    r"\g<1>" + host, conf, count=1
+                )
+                new = re.sub(
+                    r"(?m)^\[printer [^\]]*\]",
+                    "[printer %s]" % name, new, count=1
+                )
+                with open(KS_CONF, "w", encoding="utf-8") as f:
+                    f.write(new)
+
+            fails = 0
+            log("Riavvio KlipperScreen verso %s (%s)" %
+                (host, "cambio modo" if changed else "scollegato"))
+
+            subprocess.run(
+                ["sudo", "-n", "/usr/bin/systemctl", "restart",
+                 "--no-block", "KlipperScreen.service"],
+                check=True, timeout=30
+            )
+            time.sleep(10)
+
+        except Exception as exc:
+            fails = 0
+            log("Watchdog KlipperScreen: %s" % exc)
+            time.sleep(30)
+
+
+# ============================================================
 # MAIN MONITOR
 # ============================================================
 
@@ -710,6 +827,7 @@ def main():
         daemon=True
     )
     temperature_thread.start()
+    threading.Thread(target=klipperscreen_watchdog, daemon=True).start()
 
     log("Sending SoC temperature to Creator every second")
 
