@@ -7,6 +7,7 @@ APP_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 CURRENT_USER="$(id -un)"
 CURRENT_GROUP="$(id -gn)"
 USER_HOME="$(getent passwd "$CURRENT_USER" | cut -d: -f6)"
+CONFIG_FILE="$USER_HOME/printer_data/config/config.json"
 
 log() { printf '\n[%s] %s\n' "$APP_NAME" "$1"; }
 fail() { echo "ERROR: $*" >&2; exit 1; }
@@ -18,7 +19,6 @@ command -v sudo >/dev/null 2>&1 || fail "sudo is required."
 
 for file in \
     klipper_mode_monitor.py \
-    config.json \
     backend/dashboard_server.py \
     backend/custom_projects.py \
     frontend/index.html \
@@ -30,7 +30,7 @@ do
 done
 
 log "Validating existing configuration..."
-/usr/bin/python3 - "$APP_DIR/config.json" <<'PY'
+/usr/bin/python3 - "$CONFIG_FILE" <<'PY'
 import json
 import ipaddress
 import sys
@@ -137,6 +137,6 @@ echo "Project: $APP_DIR"
 echo "User: $CURRENT_USER"
 echo "Service: $SERVICE_NAME"
 echo "Port: 8765"
-echo "Configuration preserved: $APP_DIR/config.json"
+echo "Configuration preserved: $CONFIG_FILE"
 echo
 sudo systemctl status "$SERVICE_NAME" --no-pager

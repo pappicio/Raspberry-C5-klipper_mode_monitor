@@ -21,7 +21,7 @@ PORT = 8765
 MOONRAKER = "http://127.0.0.1:7125"
 SOC_MONITOR = "http://127.0.0.1:8765"
 def load_creator_api():
-    config_path = BASE_DIR / "config.json"
+    config_path = BASE_DIR.parent / "config.json"
     try:
         config = json.loads(config_path.read_text(encoding="utf-8"))
         creator_ip = str(

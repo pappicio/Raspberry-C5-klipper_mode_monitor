@@ -21,7 +21,7 @@ from urllib.parse import urlparse
 # ============================================================
 
 CONFIG_FILE = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)),
+    os.path.expanduser("~"), "printer_data/config",
     "config.json"
 )
 
