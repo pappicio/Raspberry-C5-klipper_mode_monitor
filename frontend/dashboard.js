@@ -25,7 +25,18 @@
     const row = (parent, label, value, state, extraClass) => {
         const line = el("div", "oc-row");
         if (extraClass) line.classList.add(extraClass);
-        line.appendChild(el("span", "oc-label", label));
+        const labelNode = el("span", "oc-label", label);
+        if (extraClass === "oc-sbc-row") {
+            const match = /^SBC name: (.+) - IP:$/.exec(label);
+            if (match) {
+                labelNode.replaceChildren(
+                    document.createTextNode("SBC name: "),
+                    el("span", "oc-sbc-hostname", match[1]),
+                    document.createTextNode(" - IP:")
+                );
+            }
+        }
+        line.appendChild(labelNode);
         const result = el("span", "oc-value", value);
         if (state) result.classList.add("oc-" + state);
         line.appendChild(result);
@@ -532,6 +543,24 @@
         content.replaceChildren();
 
         const printer = section(content, "Printer");
+        const addresses = data.network || {};
+
+        row(
+            printer,
+            "SBC name: " + (addresses.radxa_hostname || "opencreatorsbc.local") + " - IP:",
+            addresses.radxa_ip || "Unavailable",
+            addresses.radxa_ip ? "good" : "bad",
+            "oc-sbc-row"
+        );
+
+        row(
+            printer,
+            "SBC name: " + (addresses.creator_hostname || "opencreatorsoc.local") + " - IP:",
+            addresses.creator_ip || "Unavailable",
+            addresses.creator_ip ? "good" : "bad",
+            "oc-sbc-row"
+        );
+
         row(printer, "Klipper", data.printer.connected
             ? data.printer.state : "Disconnected",
             data.printer.connected ? "good" : "bad");

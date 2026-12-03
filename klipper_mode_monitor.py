@@ -11,6 +11,7 @@ import urllib.request
 import subprocess
 import shutil
 import threading
+import socket
 
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -52,6 +53,15 @@ NOZZLE_HOURS_PATH = "/api/nozzle_hours"
 RADXA_TEMP_FILE = "/sys/class/thermal/thermal_zone0/temp"
 CREATOR_TEMP_URL = f"http://{CREATOR_IP}:{API_PORT}/api/pitemp/"
 
+MDNS_HOST = "opencreatorsoc.local"
+RADXA_MDNS_HOST = "opencreatorsbc.local"
+MDNS_CHECK_INTERVAL = 60
+NAVI_FILE = os.path.join(
+    os.path.expanduser("~"),
+    "printer_data/config/.theme/navi.json"
+)
+
+
 MAX_TOOLCHANGES_SIZE = 4096
 
 # ============================================================
@@ -61,6 +71,161 @@ MAX_TOOLCHANGES_SIZE = 4096
 def log(message):
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     print(f"[{now}] {message}", flush=True)
+
+
+# ============================================================
+# CREATOR 5 mDNS IP MONITOR
+# ============================================================
+
+def atomic_write_json(path, data, indent):
+    old_mode = stat.S_IMODE(os.stat(path).st_mode)
+    directory = os.path.dirname(path)
+
+    fd, temp_path = tempfile.mkstemp(
+        prefix=".mdns-", suffix=".tmp", dir=directory
+    )
+
+    try:
+        os.fchmod(fd, old_mode)
+
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=indent, ensure_ascii=False)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+
+        os.replace(temp_path, path)
+        temp_path = None
+
+    finally:
+        if temp_path and os.path.exists(temp_path):
+            os.unlink(temp_path)
+
+
+def mdns_host_monitor():
+    global CREATOR_IP, API, CREATOR_TEMP_URL
+
+    last_radxa_ip = None
+
+    def resolve_ipv4(host):
+        try:
+            addresses = socket.getaddrinfo(
+                host, API_PORT, socket.AF_INET, socket.SOCK_STREAM
+            )
+            if not addresses:
+                raise OSError("No IPv4 address returned")
+            return str(ipaddress.IPv4Address(addresses[0][4][0]))
+        except Exception as exc:
+            log("mDNS lookup failed for %s: %s" % (host, exc))
+            return None
+
+    while True:
+        try:
+            # Controlla separatamente Creator 5 e Radxa.
+            new_creator_ip = resolve_ipv4(MDNS_HOST)
+            new_radxa_ip = resolve_ipv4(RADXA_MDNS_HOST)
+
+            config_changed = False
+            navi_changed = False
+
+            if new_creator_ip:
+                # Unico config.json: conserva creator_ip, senza radxa_ip.
+                with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                    config_data = json.load(f)
+
+                if not isinstance(config_data, dict):
+                    raise ValueError("Invalid config.json structure")
+
+                if config_data.pop("radxa_ip", None) is not None:
+                    config_changed = True
+
+                if config_data.get("creator_ip") != new_creator_ip:
+                    config_data["creator_ip"] = new_creator_ip
+                    config_changed = True
+
+                if config_changed:
+                    atomic_write_json(CONFIG_FILE, config_data, 4)
+
+                CONFIG["creator_ip"] = new_creator_ip
+
+                # Aggiorna esclusivamente la voce SoC Mode.
+                with open(NAVI_FILE, "r", encoding="utf-8") as f:
+                    navigation = json.load(f)
+
+                if not isinstance(navigation, list):
+                    raise ValueError("Invalid navi.json structure")
+
+                for item in navigation:
+                    if not isinstance(item, dict):
+                        continue
+                    if item.get("title") != "SoC Mode":
+                        continue
+
+                    href = item.get("href")
+                    if not isinstance(href, str):
+                        continue
+
+                    parsed = urlparse(href)
+                    hostname = parsed.hostname
+                    if not hostname:
+                        continue
+
+                    is_target = hostname.lower() == MDNS_HOST.lower()
+
+                    if not is_target:
+                        try:
+                            is_target = (
+                                ipaddress.ip_address(hostname).version == 4
+                            )
+                        except ValueError:
+                            pass
+
+                    if is_target:
+                        netloc = new_creator_ip
+                        if parsed.port:
+                            netloc += ":%d" % parsed.port
+
+                        new_href = parsed._replace(netloc=netloc).geturl()
+                        if new_href != href:
+                            item["href"] = new_href
+                            navi_changed = True
+
+                if navi_changed:
+                    atomic_write_json(NAVI_FILE, navigation, 2)
+
+                # Aggiorna gli endpoint Creator 5 in memoria.
+                ip_changed = new_creator_ip != CREATOR_IP
+                CREATOR_IP = new_creator_ip
+                API = f"http://{new_creator_ip}:{API_PORT}/api/status"
+                CREATOR_TEMP_URL = (
+                    f"http://{new_creator_ip}:{API_PORT}/api/pitemp/"
+                )
+
+                dashboard_module = sys.modules.get("dashboard_server")
+                if dashboard_module is not None:
+                    dashboard_module.CREATOR_API = (
+                        f"http://{new_creator_ip}:{API_PORT}"
+                    )
+
+                if ip_changed:
+                    log("Creator 5 mDNS IP changed: %s" % new_creator_ip)
+
+            if new_radxa_ip and new_radxa_ip != last_radxa_ip:
+                log("Radxa mDNS IP detected: %s" % new_radxa_ip)
+                last_radxa_ip = new_radxa_ip
+
+            if config_changed or navi_changed:
+                updated = []
+                if config_changed:
+                    updated.append("config.json")
+                if navi_changed:
+                    updated.append("navi.json")
+                log("mDNS files updated: %s" % ", ".join(updated))
+
+        except Exception as exc:
+            log("mDNS monitor error: %s" % exc)
+
+        time.sleep(MDNS_CHECK_INTERVAL)
 
 
 # ============================================================
@@ -818,6 +983,12 @@ def klipperscreen_watchdog():
 def main():
 
     http_server = start_toolchanges_server()
+
+    threading.Thread(
+        target=mdns_host_monitor,
+        name="creator-mdns-monitor",
+        daemon=True
+    ).start()
 
 
 ####################################################

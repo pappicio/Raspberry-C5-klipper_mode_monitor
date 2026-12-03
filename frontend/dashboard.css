@@ -356,3 +356,10 @@ body {
     flex: 0 0 auto;
     white-space: nowrap;
 }
+
+/* SBC hostname: same appearance as IP values */
+.oc-sbc-hostname {
+    color: #4ade80;
+    font-size: 15px;
+    font-weight: 600;
+}
