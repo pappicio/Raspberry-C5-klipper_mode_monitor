@@ -4,11 +4,12 @@ import json
 import logging
 import os
 import socket
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import URLError, HTTPError
 from urllib.parse import quote, unquote, urlsplit, parse_qs
-from custom_projects import collect_custom_projects
+from custom_projects import collect_custom_projects, update_project
 from urllib.request import urlopen
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -312,6 +313,23 @@ class DashboardHandler(BaseHTTPRequestHandler):
             "zoffset",
         }
         sync_prefix = "/api/synchronization/"
+        update_prefix = "/api/custom-projects/update/"
+
+        if path.startswith(update_prefix):
+            # The custom header blocks requests forged by other web pages.
+            if self.headers.get("X-OC-Update") != "1":
+                result = {"success": False, "error": "Forbidden"}
+            else:
+                result = update_project(path[len(update_prefix):])
+            self.send_data(
+                200,
+                json.dumps(result, ensure_ascii=False),
+                "application/json; charset=utf-8",
+            )
+            if result.get("restart"):
+                # systemd (Restart=always) starts the new version.
+                threading.Timer(1, os._exit, args=(0,)).start()
+            return
 
         if path.startswith(sync_prefix):
             item = path[len(sync_prefix):]

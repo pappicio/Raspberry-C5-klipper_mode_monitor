@@ -60,6 +60,29 @@
     }
 
 
+    async function updateProject(project, button) {
+        if (!window.confirm(`Update ${project.name} from GitHub?`)) return;
+        button.disabled = true;
+        button.textContent = "Updating...";
+        try {
+            const url = `${PROJECTS_API}/update/${encodeURIComponent(project.id)}`;
+            const response = await fetch(url, {
+                method: "POST", headers: { "X-OC-Update": "1" }
+            });
+            const result = await response.json();
+            if (!result.success) throw new Error(result.error || "Update failed");
+            if (result.install_needed) {
+                window.alert("install.sh changed: run it by hand over SSH.");
+            }
+            button.textContent = result.restart ? "Restarting..." : "Updated";
+            window.setTimeout(() => window.location.reload(), result.restart ? 15000 : 1000);
+        } catch (error) {
+            window.alert(error.message);
+            button.disabled = false;
+            button.textContent = "Update";
+        }
+    }
+
     function renderProjects(parent, data) {
         const previous = document.getElementById("oc-community-projects");
         if (previous) previous.remove();
@@ -189,6 +212,13 @@
                 link.target = "_blank";
                 link.rel = "noopener noreferrer";
                 card.appendChild(link);
+            }
+
+            if (project.remote_reachable && project.updates_available > 0) {
+                const update = el("button", "oc-control-button", "Update");
+                update.type = "button";
+                update.addEventListener("click", () => updateProject(project, update));
+                card.appendChild(update);
             }
 
             block.appendChild(card);

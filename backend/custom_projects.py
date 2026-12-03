@@ -12,6 +12,9 @@ from urllib.request import Request, urlopen
 CONFIG_ROOT = Path.home() / "printer_data" / "config"
 MANIFEST = "oc_tunneled_component"
 CACHE_SECONDS = 600
+APP_DIR = Path(__file__).resolve().parent.parent
+IGNORE_PYCACHE = ":(exclude,glob)**/__pycache__/**"
+_update_lock = threading.Lock()
 
 _cache = {"time": 0, "projects": None}
 _lock = threading.Lock()
@@ -132,7 +135,7 @@ def discover_projects():
             local_commit = git(folder, "rev-parse", "HEAD")
             dirty = bool(git(
                 folder, "status", "--porcelain",
-                "--untracked-files=normal"
+                "--untracked-files=normal", "--", ".", IGNORE_PYCACHE
             ))
 
             item = {
@@ -186,3 +189,74 @@ def collect_custom_projects(force=False):
         _cache["projects"] = projects
 
         return {"projects": projects, "cached": False}
+
+
+def run_git(path, *args):
+    result = subprocess.run(
+        ["git", "-C", str(path), *args], capture_output=True, text=True,
+        timeout=60, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    )
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip() or "git %s failed" % args[0])
+    return result.stdout.strip()
+
+
+def python_error(path):
+    """First syntax error in the Python files of a project, or None."""
+    for file in Path(path).rglob("*.py"):
+        try:
+            compile(file.read_bytes(), str(file), "exec")
+        except (SyntaxError, ValueError) as exc:
+            return "%s: %s" % (file.name, exc)
+    return None
+
+
+def update_project(project_id):
+    """Fast-forward one project from GitHub. It never runs install scripts."""
+    if not _update_lock.acquire(blocking=False):
+        return {"success": False, "error": "Another update is running"}
+
+    try:
+        project = next((p for p in collect_custom_projects()["projects"]
+                        if p["id"] == project_id), None)
+        if project is None or not project.get("branch"):
+            return {"success": False, "error": "Unknown project"}
+
+        path = Path(project["path"])
+        run_git(path, "fetch", "origin", project["branch"])
+
+        # Compiled files rewritten by Python must not block the update.
+        if run_git(path, "ls-files", "--", "*.pyc"):
+            run_git(path, "checkout", "--", "*.pyc")
+
+        if run_git(path, "status", "--porcelain", "--untracked-files=no",
+                   "--", ".", IGNORE_PYCACHE):
+            return {"success": False,
+                    "error": "Local changes present: update refused"}
+
+        old = run_git(path, "rev-parse", "HEAD")
+        run_git(path, "merge", "--ff-only", "FETCH_HEAD")
+        changed = run_git(path, "diff", "--name-only", old, "HEAD").splitlines()
+
+        error = python_error(path)
+        if error:
+            run_git(path, "reset", "--keep", old)
+            return {"success": False,
+                    "error": "Broken update, rolled back. " + error}
+
+        with _lock:
+            _cache["projects"] = None
+
+        return {
+            "success": True,
+            "restart": bool(changed) and path.resolve() == APP_DIR,
+            "install_needed": any(
+                name.endswith("install.sh") for name in changed
+            ),
+        }
+
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        return {"success": False, "error": str(exc)}
+
+    finally:
+        _update_lock.release()
