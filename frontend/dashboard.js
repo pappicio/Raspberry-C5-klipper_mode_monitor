@@ -193,7 +193,7 @@
         goSoc.disabled = data.soc.mode !== "tunneled";
         goSoc.addEventListener("click", () => {
             if (window.confirm("Switch the Creator 5 to SoC mode?")) {
-                window.top.location.href = "/api/go-soc";
+                window.top.location.href = "http://opencreatorsoc.local:8765/go_soc";
             }
         });
         actions.appendChild(goSoc);
@@ -532,6 +532,12 @@
         content.replaceChildren();
 
         const printer = section(content, "Printer");
+        for (const [label, host] of [["SBC", data.hosts?.sbc], ["SOC", data.hosts?.soc]]) {
+            if (!host) continue;
+            row(printer, label,
+                `name: ${host.name} - IP: ${host.ip || "Unavailable"}`,
+                host.reachable ? "good" : "bad");
+        }
         row(printer, "Klipper", data.printer.connected
             ? data.printer.state : "Disconnected",
             data.printer.connected ? "good" : "bad");

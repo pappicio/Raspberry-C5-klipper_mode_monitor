@@ -20,21 +20,7 @@ PORT = 8765
 
 MOONRAKER = "http://127.0.0.1:7125"
 SOC_MONITOR = "http://127.0.0.1:8765"
-def load_creator_api():
-    config_path = BASE_DIR.parent / "config.json"
-    try:
-        config = json.loads(config_path.read_text(encoding="utf-8"))
-        creator_ip = str(
-            __import__("ipaddress").IPv4Address(config["creator_ip"])
-        )
-        return f"http://{creator_ip}:8765"
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise RuntimeError(
-            f"Unable to load Creator API address from {config_path}: {exc}"
-        ) from exc
-
-
-CREATOR_API = load_creator_api()
+CREATOR_API = "http://opencreatorsoc.local:8765"
 
 OBJECTS = [
     "webhooks", "print_stats", "extruder", "heater_bed", "toolhead",
@@ -68,6 +54,18 @@ def fetch_text(url, timeout=3):
             return response.read().decode("utf-8").strip()
     except (URLError, HTTPError, TimeoutError, OSError) as exc:
         return None
+
+
+def local_ip_towards(address):
+    """IP of the interface used to reach address (no packet is sent)."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect((address, 8765))
+        return sock.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        sock.close()
 
 
 def collect_dashboard():
@@ -149,7 +147,19 @@ def collect_dashboard():
         "reachable": soc_mode is not None,
     }
 
+    creator_host = urlsplit(CREATOR_API).hostname
+    try:
+        creator_ip = socket.gethostbyname(creator_host)
+    except OSError:
+        creator_ip = creator_host
+
     return {
+        "hosts": {
+            "sbc": {"name": socket.gethostname(),
+                    "ip": local_ip_towards(creator_ip), "reachable": True},
+            "soc": {"name": "opencreatorsoc", "ip": creator_ip,
+                    "reachable": "_error" not in creator},
+        },
         "printer": {
             "connected": server_info.get("result", {}).get(
                 "klippy_connected", False
