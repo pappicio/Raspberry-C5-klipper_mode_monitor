@@ -62,6 +62,10 @@ NAVI_FILE = os.path.join(
 )
 
 
+NOTIFIER_CFG = os.path.join(
+    os.path.expanduser("~"), "printer_data/config/oc_notifier.cfg"
+)
+
 MAX_TOOLCHANGES_SIZE = 4096
 
 # ============================================================
@@ -102,128 +106,138 @@ def atomic_write_json(path, data, indent):
             os.unlink(temp_path)
 
 
-def mdns_host_monitor():
+MDNS_LAST_STATE = {}
+
+
+def mdns_log(key, message):
+    """Log only when the message for this key changes (no spam every minute)."""
+    if MDNS_LAST_STATE.get(key) != message:
+        MDNS_LAST_STATE[key] = message
+        log(message)
+
+
+def resolve_ipv4(host):
+    try:
+        addresses = socket.getaddrinfo(
+            host, API_PORT, socket.AF_INET, socket.SOCK_STREAM
+        )
+        address = str(ipaddress.IPv4Address(addresses[0][4][0]))
+        mdns_log(host, "mDNS %s: %s" % (host, address))
+        return address
+    except (OSError, ValueError, IndexError) as exc:
+        mdns_log(host, "mDNS lookup failed for %s: %s" % (host, exc))
+        return None
+
+
+def apply_creator_ip(address):
+    """Use the new Creator address in memory (monitor and dashboard)."""
     global CREATOR_IP, API, CREATOR_TEMP_URL
 
-    last_radxa_ip = None
+    CREATOR_IP = address
+    CONFIG["creator_ip"] = address
+    API = f"http://{address}:{API_PORT}/api/status"
+    CREATOR_TEMP_URL = f"http://{address}:{API_PORT}/api/pitemp/"
 
-    def resolve_ipv4(host):
-        try:
-            addresses = socket.getaddrinfo(
-                host, API_PORT, socket.AF_INET, socket.SOCK_STREAM
-            )
-            if not addresses:
-                raise OSError("No IPv4 address returned")
-            return str(ipaddress.IPv4Address(addresses[0][4][0]))
-        except Exception as exc:
-            log("mDNS lookup failed for %s: %s" % (host, exc))
-            return None
+    dashboard_module = sys.modules.get("dashboard_server")
+    if dashboard_module is not None:
+        dashboard_module.CREATOR_API = f"http://{address}:{API_PORT}"
 
+
+def save_creator_ip(address):
+    with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+        config_data = json.load(f)
+    if not isinstance(config_data, dict):
+        raise ValueError("Invalid config.json structure")
+
+    changed = config_data.pop("radxa_ip", None) is not None
+    if config_data.get("creator_ip") != address:
+        config_data["creator_ip"] = address
+        changed = True
+    if changed:
+        atomic_write_json(CONFIG_FILE, config_data, 4)
+        log("config.json updated: %s" % address)
+
+
+def update_navi(address):
+    """Update only the SoC Mode entry of the Mainsail menu."""
+    if not os.path.isfile(NAVI_FILE):
+        return
+    with open(NAVI_FILE, "r", encoding="utf-8") as f:
+        navigation = json.load(f)
+    if not isinstance(navigation, list):
+        raise ValueError("Invalid navi.json structure")
+
+    changed = False
+    for item in navigation:
+        if not isinstance(item, dict) or item.get("title") != "SoC Mode":
+            continue
+        href = item.get("href")
+        if not isinstance(href, str):
+            continue
+        parsed = urlparse(href)
+        hostname = parsed.hostname
+        if not hostname:
+            continue
+        if hostname.lower() != MDNS_HOST.lower():
+            try:
+                ipaddress.IPv4Address(hostname)
+            except ValueError:
+                continue
+        netloc = address + (":%d" % parsed.port if parsed.port else "")
+        new_href = parsed._replace(netloc=netloc).geturl()
+        if new_href != href:
+            item["href"] = new_href
+            changed = True
+
+    if changed:
+        atomic_write_json(NAVI_FILE, navigation, 2)
+        log("navi.json updated: %s" % address)
+
+
+def update_notifier_url(address):
+    """Notifier tunneled integration: Klipper reads it at its next restart.
+
+    Klipper is not restarted here, a print may be running.
+    """
+    if not os.path.isfile(NOTIFIER_CFG):
+        return
+    with open(NOTIFIER_CFG, "r", encoding="utf-8", newline="") as f:
+        text = f.read()
+    new = re.sub(
+        r"(?m)^(backend_url:\s*http://)[0-9.]+(:8888/)",
+        lambda m: m.group(1) + address + m.group(2), text
+    )
+    if new == text:
+        return
+    mode = stat.S_IMODE(os.stat(NOTIFIER_CFG).st_mode)
+    temp_path = NOTIFIER_CFG + ".tmp"
+    with open(temp_path, "w", encoding="utf-8", newline="") as f:
+        f.write(new)
+    os.chmod(temp_path, mode)
+    os.replace(temp_path, NOTIFIER_CFG)
+    log("oc_notifier.cfg updated: %s" % address)
+
+
+def mdns_host_monitor():
     while True:
-        try:
-            # Controlla separatamente Creator 5 e Radxa.
-            new_creator_ip = resolve_ipv4(MDNS_HOST)
-            new_radxa_ip = resolve_ipv4(RADXA_MDNS_HOST)
+        creator_ip = resolve_ipv4(MDNS_HOST)
+        radxa_ip = resolve_ipv4(RADXA_MDNS_HOST)
 
-            config_changed = False
-            navi_changed = False
+        # Cached for the dashboard, which must not wait for mDNS on each load.
+        dashboard_module = sys.modules.get("dashboard_server")
+        if dashboard_module is not None:
+            dashboard_module.RADXA_IP = radxa_ip
 
-            if new_creator_ip:
-                # Unico config.json: conserva creator_ip, senza radxa_ip.
-                with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-                    config_data = json.load(f)
-
-                if not isinstance(config_data, dict):
-                    raise ValueError("Invalid config.json structure")
-
-                if config_data.pop("radxa_ip", None) is not None:
-                    config_changed = True
-
-                if config_data.get("creator_ip") != new_creator_ip:
-                    config_data["creator_ip"] = new_creator_ip
-                    config_changed = True
-
-                if config_changed:
-                    atomic_write_json(CONFIG_FILE, config_data, 4)
-
-                CONFIG["creator_ip"] = new_creator_ip
-
-                # Aggiorna esclusivamente la voce SoC Mode.
-                with open(NAVI_FILE, "r", encoding="utf-8") as f:
-                    navigation = json.load(f)
-
-                if not isinstance(navigation, list):
-                    raise ValueError("Invalid navi.json structure")
-
-                for item in navigation:
-                    if not isinstance(item, dict):
-                        continue
-                    if item.get("title") != "SoC Mode":
-                        continue
-
-                    href = item.get("href")
-                    if not isinstance(href, str):
-                        continue
-
-                    parsed = urlparse(href)
-                    hostname = parsed.hostname
-                    if not hostname:
-                        continue
-
-                    is_target = hostname.lower() == MDNS_HOST.lower()
-
-                    if not is_target:
-                        try:
-                            is_target = (
-                                ipaddress.ip_address(hostname).version == 4
-                            )
-                        except ValueError:
-                            pass
-
-                    if is_target:
-                        netloc = new_creator_ip
-                        if parsed.port:
-                            netloc += ":%d" % parsed.port
-
-                        new_href = parsed._replace(netloc=netloc).geturl()
-                        if new_href != href:
-                            item["href"] = new_href
-                            navi_changed = True
-
-                if navi_changed:
-                    atomic_write_json(NAVI_FILE, navigation, 2)
-
-                # Aggiorna gli endpoint Creator 5 in memoria.
-                ip_changed = new_creator_ip != CREATOR_IP
-                CREATOR_IP = new_creator_ip
-                API = f"http://{new_creator_ip}:{API_PORT}/api/status"
-                CREATOR_TEMP_URL = (
-                    f"http://{new_creator_ip}:{API_PORT}/api/pitemp/"
-                )
-
-                dashboard_module = sys.modules.get("dashboard_server")
-                if dashboard_module is not None:
-                    dashboard_module.CREATOR_API = (
-                        f"http://{new_creator_ip}:{API_PORT}"
-                    )
-
-                if ip_changed:
-                    log("Creator 5 mDNS IP changed: %s" % new_creator_ip)
-
-            if new_radxa_ip and new_radxa_ip != last_radxa_ip:
-                log("Radxa mDNS IP detected: %s" % new_radxa_ip)
-                last_radxa_ip = new_radxa_ip
-
-            if config_changed or navi_changed:
-                updated = []
-                if config_changed:
-                    updated.append("config.json")
-                if navi_changed:
-                    updated.append("navi.json")
-                log("mDNS files updated: %s" % ", ".join(updated))
-
-        except Exception as exc:
-            log("mDNS monitor error: %s" % exc)
+        if creator_ip:
+            # Memory first, then each file on its own.
+            apply_creator_ip(creator_ip)
+            for step in (save_creator_ip, update_navi, update_notifier_url):
+                try:
+                    step(creator_ip)
+                    MDNS_LAST_STATE.pop(step.__name__, None)
+                except Exception as exc:
+                    mdns_log(step.__name__,
+                             "mDNS %s error: %s" % (step.__name__, exc))
 
         time.sleep(MDNS_CHECK_INTERVAL)
 

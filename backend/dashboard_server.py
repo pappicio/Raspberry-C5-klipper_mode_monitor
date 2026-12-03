@@ -37,37 +37,16 @@ def load_creator_api():
 CREATOR_API = load_creator_api()
 
 
-def resolve_mdns_ipv4(host):
-    try:
-        addresses = socket.getaddrinfo(
-            host, 8765, socket.AF_INET, socket.SOCK_STREAM
-        )
-        if addresses:
-            return str(__import__("ipaddress").IPv4Address(
-                addresses[0][4][0]
-            ))
-    except (OSError, ValueError):
-        pass
-    return None
+# Filled by the mDNS thread of klipper_mode_monitor.py.
+RADXA_IP = None
 
 
 def load_network_info():
-    config_path = BASE_DIR.parent / "config.json"
-    try:
-        config = json.loads(config_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        config = {}
-
-    creator_ip = (
-        resolve_mdns_ipv4("opencreatorsoc.local")
-        or config.get("creator_ip")
-    )
-
     return {
         "radxa_hostname": "opencreatorsbc.local",
-        "radxa_ip": resolve_mdns_ipv4("opencreatorsbc.local"),
+        "radxa_ip": RADXA_IP,
         "creator_hostname": "opencreatorsoc.local",
-        "creator_ip": creator_ip,
+        "creator_ip": urlsplit(CREATOR_API).hostname,
     }
 
 

@@ -27,11 +27,11 @@
         if (extraClass) line.classList.add(extraClass);
         const labelNode = el("span", "oc-label", label);
         if (extraClass === "oc-sbc-row") {
-            const match = /^SBC name: (.+) - IP:$/.exec(label);
+            const match = /^(SBC|SOC) name: (.+) - IP:$/.exec(label);
             if (match) {
                 labelNode.replaceChildren(
-                    document.createTextNode("SBC name: "),
-                    el("span", "oc-sbc-hostname", match[1]),
+                    document.createTextNode(match[1] + " name: "),
+                    el("span", "oc-sbc-hostname", match[2]),
                     document.createTextNode(" - IP:")
                 );
             }
@@ -555,9 +555,9 @@
 
         row(
             printer,
-            "SBC name: " + (addresses.creator_hostname || "opencreatorsoc.local") + " - IP:",
+            "SOC name: " + (addresses.creator_hostname || "opencreatorsoc.local") + " - IP:",
             addresses.creator_ip || "Unavailable",
-            addresses.creator_ip ? "good" : "bad",
+            data.creator.reachable ? "good" : "bad",
             "oc-sbc-row"
         );
 

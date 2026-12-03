@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "Opencreator_tunneled_mode_monitor",
+  "name": "Opencreator tunneled Mode Monitor",
+  "description": "Creator 5 Tunneled mode monitor and dashboard",
+  "author": "pappicio",
+  "repository": "https://github.com/pappicio/Raspberry-C5-klipper_mode_monitor",
+  "components": [
+    "monitor",
+    "dashboard",
+    "mdns",
+    "klipperscreen"
+  ]
+}
