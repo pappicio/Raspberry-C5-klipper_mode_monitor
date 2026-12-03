@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -211,6 +212,38 @@ def python_error(path):
     return None
 
 
+def restart_services(path):
+    """Restart the services listed in the manifest ("services": [...]).
+
+    Needs a NOPASSWD sudo rule for each one. Returns those not restarted.
+    """
+    try:
+        manifest = json.loads((path / MANIFEST).read_text(encoding="utf-8"))
+        services = list(manifest.get("services", []))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return []
+
+    failed = []
+    for name in services:
+        # Klipper is never restarted from here: a print may be running.
+        if (not isinstance(name, str) or name == "klipper.service"
+                or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.@-]*\.service",
+                                    name)):
+            failed.append(str(name))
+            continue
+        try:
+            done = subprocess.run(
+                ["sudo", "-n", "/usr/bin/systemctl", "restart",
+                 "--no-block", name],
+                capture_output=True, timeout=15
+            ).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            done = False
+        if not done:
+            failed.append(name)
+    return failed
+
+
 def update_project(project_id):
     """Fast-forward one project from GitHub. It never runs install scripts."""
     if not _update_lock.acquire(blocking=False):
@@ -249,6 +282,7 @@ def update_project(project_id):
 
         return {
             "success": True,
+            "restart_failed": restart_services(path) if changed else [],
             "restart": bool(changed) and path.resolve() == APP_DIR,
             "install_needed": any(
                 name.endswith("install.sh") for name in changed

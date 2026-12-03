@@ -71,6 +71,9 @@
             });
             const result = await response.json();
             if (!result.success) throw new Error(result.error || "Update failed");
+            if (result.restart_failed?.length) {
+                window.alert("Restart by hand: " + result.restart_failed.join(", "));
+            }
             if (result.install_needed) {
                 window.alert("install.sh changed: run it by hand over SSH.");
             }
