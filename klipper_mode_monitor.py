@@ -11,7 +11,6 @@ import urllib.request
 import subprocess
 import shutil
 import threading
-import socket
 
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -38,15 +37,6 @@ except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
     raise SystemExit(f"Invalid or missing configuration file {CONFIG_FILE}: {exc}")
 
 API = f"http://{CREATOR_IP}:{API_PORT}/api/status"
-CREATOR_MDNS_HOST = "opencreatorsoc.local"
-MDNS_CHECK_INTERVAL = 60
-NAVIGATION_FILE = os.path.join(
-    os.path.expanduser("~"),
-    "printer_data/config/.theme/navi.json"
-)
-SOC_MODE_URL = f"http://{CREATOR_MDNS_HOST}:{API_PORT}/go_soc"
-SOC_MODE_ICON = "M21,9L17,5V8H10V10H17V13M7,11L3,15L7,19V16H14V14H7V11Z"
-
 
 INTERVAL = 5
 DELAY = 20
@@ -71,173 +61,6 @@ MAX_TOOLCHANGES_SIZE = 4096
 def log(message):
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     print(f"[{now}] {message}", flush=True)
-
-
-def resolve_creator_mdns():
-    try:
-        results = socket.getaddrinfo(CREATOR_MDNS_HOST, API_PORT, socket.AF_INET, socket.SOCK_STREAM)
-        for result in results:
-            address = ipaddress.IPv4Address(result[4][0])
-            if not (address.is_loopback or address.is_link_local or address.is_unspecified):
-                return str(address)
-    except (OSError, ValueError):
-        pass
-
-    commands = [
-        ["resolvectl", "query", CREATOR_MDNS_HOST],
-        ["avahi-resolve-host-name", "-4", CREATOR_MDNS_HOST],
-        ["getent", "ahostsv4", CREATOR_MDNS_HOST],
-    ]
-    for command in commands:
-        if shutil.which(command[0]) is None:
-            continue
-        try:
-            result = subprocess.run(
-                command, capture_output=True, text=True, timeout=4
-            )
-            if result.returncode != 0:
-                continue
-            for candidate in re.findall(r"(?:\d{1,3}\.){3}\d{1,3}", result.stdout):
-                address = ipaddress.IPv4Address(candidate)
-                if not (address.is_loopback or address.is_link_local or address.is_unspecified):
-                    return str(address)
-        except (OSError, subprocess.SubprocessError, ValueError):
-            continue
-    return None
-
-
-def save_creator_ip(address):
-    """Atomically update only creator_ip, preserving the rest of config.json."""
-    try:
-        with open(CONFIG_FILE, "r", encoding="utf-8") as source:
-            config = json.load(source)
-    except FileNotFoundError:
-        config = {}
-    if not isinstance(config, dict):
-        raise ValueError("Mode Monitor configuration must be a JSON object")
-    if config.get("creator_ip") == address:
-        return False
-
-    old_info = os.stat(CONFIG_FILE) if os.path.isfile(CONFIG_FILE) else None
-    if old_info:
-        backup_path = CONFIG_FILE + ".bak"
-        if not os.path.exists(backup_path):
-            shutil.copy2(CONFIG_FILE, backup_path)
-    config["creator_ip"] = address
-    directory = os.path.dirname(CONFIG_FILE)
-    fd, temporary = tempfile.mkstemp(prefix=".creator-ip-", suffix=".tmp", dir=directory)
-    try:
-        os.fchmod(fd, stat.S_IMODE(old_info.st_mode) if old_info else 0o644)
-        with os.fdopen(fd, "w", encoding="utf-8") as output:
-            json.dump(config, output, ensure_ascii=False, indent=4)
-            output.write("\n")
-            output.flush()
-            os.fsync(output.fileno())
-        if old_info and os.geteuid() == 0:
-            os.chown(temporary, old_info.st_uid, old_info.st_gid)
-        os.replace(temporary, CONFIG_FILE)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
-    return True
-
-
-def refresh_creator_host():
-    global CREATOR_IP, API, CREATOR_TEMP_URL, LAN_NETWORKS
-    address = resolve_creator_mdns()
-    if not address:
-        return False
-    if address != CREATOR_IP:
-        changed = save_creator_ip(address)
-        CREATOR_IP = address
-        API = f"http://{CREATOR_IP}:{API_PORT}/api/status"
-        CREATOR_TEMP_URL = f"http://{CREATOR_IP}:{API_PORT}/api/pitemp/"
-        if "LAN_NETWORKS" in globals():
-            network = ipaddress.ip_network(f"{CREATOR_IP}/24", strict=False)
-            if network not in LAN_NETWORKS:
-                LAN_NETWORKS.append(network)
-        if changed:
-            log(f"mDNS Creator 5 address changed: {CREATOR_MDNS_HOST} -> {CREATOR_IP}; config.json updated")
-    return True
-
-
-def sync_soc_navigation():
-    """Update the local Mainsail SoC Mode navigation entry atomically."""
-    old_info = os.stat(NAVIGATION_FILE)
-    with open(NAVIGATION_FILE, "r", encoding="utf-8") as source_file:
-        navigation = json.load(source_file)
-
-    if not isinstance(navigation, list):
-        raise ValueError("Mainsail navigation JSON must contain a list")
-
-    entry = next(
-        (item for item in navigation
-         if isinstance(item, dict) and item.get("title") == "SoC Mode"),
-        None,
-    )
-
-    if entry is None:
-        entry = {
-            "title": "SoC Mode",
-            "href": SOC_MODE_URL,
-            "target": "_self",
-            "icon": SOC_MODE_ICON,
-            "position": 90,
-        }
-        navigation.append(entry)
-    else:
-        entry["href"] = SOC_MODE_URL
-        entry["target"] = "_self"
-
-    directory = os.path.dirname(NAVIGATION_FILE)
-    backup_path = NAVIGATION_FILE + ".bak"
-    if not os.path.exists(backup_path):
-        shutil.copy2(NAVIGATION_FILE, backup_path)
-
-    fd, temporary = tempfile.mkstemp(
-        prefix=".navi-", suffix=".tmp", dir=directory
-    )
-    try:
-        os.fchmod(fd, stat.S_IMODE(old_info.st_mode))
-        with os.fdopen(fd, "w", encoding="utf-8") as output:
-            json.dump(navigation, output, ensure_ascii=False, indent=2)
-            output.write("\n")
-            output.flush()
-            os.fsync(output.fileno())
-        if os.geteuid() == 0:
-            os.chown(temporary, old_info.st_uid, old_info.st_gid)
-        os.replace(temporary, NAVIGATION_FILE)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
-
-    log(f"Local Mainsail SoC Mode navigation updated: {SOC_MODE_URL}")
-    return True
-
-
-def mdns_host_monitor():
-    # Wait 60 seconds before the first mDNS and navigation check.
-    time.sleep(MDNS_CHECK_INTERVAL)
-
-    # First check: refresh the Creator IP.
-    try:
-        refresh_creator_host()
-    except Exception as exc:
-        log(f"Initial mDNS host refresh failed: {exc}")
-
-    # First check only: update this Radxa's local navigation file.
-    try:
-        sync_soc_navigation()
-    except Exception as exc:
-        log(f"Initial local navigation update failed: {exc}")
-
-    # Subsequent checks: update only the Creator IP when it changes.
-    while True:
-        time.sleep(MDNS_CHECK_INTERVAL)
-        try:
-            refresh_creator_host()
-        except Exception as exc:
-            log(f"mDNS host refresh failed: {exc}")
 
 
 # ============================================================
@@ -995,11 +818,6 @@ def klipperscreen_watchdog():
 def main():
 
     http_server = start_toolchanges_server()
-    threading.Thread(
-        target=mdns_host_monitor,
-        name="mdns-creator-host",
-        daemon=True,
-    ).start()
 
 
 ####################################################

@@ -22,23 +22,6 @@ read -r -p "Type REMOVE to continue: " CONFIRM
 
 sudo -v
 
-python3 - <<'PY'
-import json
-import urllib.request
-
-url = "http://opencreatorsoc.local:8765/api/navigation/soc-mode"
-request = urllib.request.Request(url, data=b"", method="DELETE")
-try:
-    with urllib.request.urlopen(request, timeout=5) as response:
-        result = json.loads(response.read().decode("utf-8"))
-    if result.get("success"):
-        print("SoC Mode navigation entry removed from Creator 5.")
-    else:
-        print("WARNING: Creator 5 did not confirm navigation cleanup.")
-except Exception as exc:
-    print("WARNING: Could not remove SoC Mode navigation entry: %s" % exc)
-PY
-
 INSTALLED_USER=""
 if [[ -f "$USER_MARKER" ]]; then
     INSTALLED_USER="$(cat "$USER_MARKER")"

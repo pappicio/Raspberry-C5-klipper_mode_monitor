@@ -264,7 +264,7 @@ Example:
         "creator_ip": "192.168.1.194"
     }
 
-The installer validates the existing configuration and preserves its contents. While running, Mode Monitor resolves `opencreatorsoc.local` every 60 seconds and updates only `creator_ip` when the resolved address changes.
+The installer validates the existing configuration and preserves its contents.
 
 The Creator 5 API Server has its own configuration:
 
@@ -417,8 +417,3 @@ The uninstaller:
 The Radxa unified application and the Creator 5 OpenCreator API Server are complementary components.
 
 Both are required for the complete Creator 5 and Radxa integration, including mode switching, monitoring and data synchronization.
-
-
-## mDNS host discovery
-
-Mode Monitor resolves `opencreatorsoc.local` every 60 seconds. When the Creator 5 IPv4 address changes, only `creator_ip` in `printer_data/config/config.json` is updated atomically; the last valid address is retained while mDNS is unavailable. The `SoC Mode` Mainsail navigation entry is managed through the Creator 5 API and removed by the uninstaller.
