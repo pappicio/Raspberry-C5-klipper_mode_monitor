@@ -138,6 +138,29 @@ def resolve_ipv4(host):
         return None
 
 
+def get_local_radxa_ipv4():
+    """Read the Radxa LAN IPv4 directly from wlan0."""
+    try:
+        result = subprocess.run(
+            ["ip", "-4", "-o", "addr", "show", "dev", "wlan0", "scope", "global"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True
+        )
+        for address in re.findall(r"\binet\s+(\d{1,3}(?:\.\d{1,3}){3})/", result.stdout):
+            try:
+                ip = ipaddress.IPv4Address(address)
+                if not ip.is_loopback and not ip.is_link_local:
+                    mdns_log("radxa-local-ip", "Radxa wlan0 IPv4: " + str(ip))
+                    return str(ip)
+            except ipaddress.AddressValueError:
+                continue
+    except (OSError, subprocess.SubprocessError) as exc:
+        mdns_log("radxa-local-ip", "Unable to read Radxa wlan0 IPv4: " + str(exc))
+    return None
+
+
 def apply_creator_ip(address):
     """Use the new Creator address in memory (monitor and dashboard)."""
     global CREATOR_IP, API, CREATOR_TEMP_URL
@@ -232,7 +255,7 @@ def mdns_host_monitor():
 
     while True:
         creator_ip = resolve_ipv4(MDNS_HOST)
-        radxa_ip = resolve_ipv4(RADXA_MDNS_HOST)
+        radxa_ip = get_local_radxa_ipv4()
 
         # Cached for the dashboard, which must not wait for mDNS on each load.
         dashboard_module = sys.modules.get("dashboard_server")
