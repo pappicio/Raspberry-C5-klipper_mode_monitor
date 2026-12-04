@@ -30,12 +30,21 @@ try:
     with open(CONFIG_FILE, "r", encoding="utf-8") as config_file:
         CONFIG = json.load(config_file)
 
-    CREATOR_IP = str(ipaddress.IPv4Address(CONFIG["creator_ip"]))
+    # Name (opencreatorsoc.local) or IPv4, as written in config.json.
+    CREATOR_NAME = str(CONFIG["creator_ip"]).strip()
+    if not re.fullmatch(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*", CREATOR_NAME):
+        raise ValueError("invalid creator_ip")
     API_PORT = 8765
     PORT = 8765
 
 except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
     raise SystemExit(f"Invalid or missing configuration file {CONFIG_FILE}: {exc}")
+
+# Current IPv4 for the connections; the name itself until it resolves.
+try:
+    CREATOR_IP = socket.gethostbyname(CREATOR_NAME)
+except OSError:
+    CREATOR_IP = CREATOR_NAME
 
 API = f"http://{CREATOR_IP}:{API_PORT}/api/status"
 
@@ -134,28 +143,28 @@ def apply_creator_ip(address):
     global CREATOR_IP, API, CREATOR_TEMP_URL
 
     CREATOR_IP = address
-    CONFIG["creator_ip"] = address
     API = f"http://{address}:{API_PORT}/api/status"
     CREATOR_TEMP_URL = f"http://{address}:{API_PORT}/api/pitemp/"
 
     dashboard_module = sys.modules.get("dashboard_server")
     if dashboard_module is not None:
         dashboard_module.CREATOR_API = f"http://{address}:{API_PORT}"
+        dashboard_module.CREATOR_NAME = CREATOR_NAME
 
 
-def save_creator_ip(address):
+def save_creator_ip(name):
     with open(CONFIG_FILE, "r", encoding="utf-8") as f:
         config_data = json.load(f)
     if not isinstance(config_data, dict):
         raise ValueError("Invalid config.json structure")
 
     changed = config_data.pop("radxa_ip", None) is not None
-    if config_data.get("creator_ip") != address:
-        config_data["creator_ip"] = address
+    if config_data.get("creator_ip") != name:
+        config_data["creator_ip"] = name
         changed = True
     if changed:
         atomic_write_json(CONFIG_FILE, config_data, 4)
-        log("config.json updated: %s" % address)
+        log("config.json updated: %s" % name)
 
 
 def update_navi(address):
@@ -204,7 +213,7 @@ def update_notifier_url(address):
     with open(NOTIFIER_CFG, "r", encoding="utf-8", newline="") as f:
         text = f.read()
     new = re.sub(
-        r"(?m)^(backend_url:\s*http://)[0-9.]+(:8888/)",
+        r"(?m)^(backend_url:\s*http://)[A-Za-z0-9.-]+(:8888/)",
         lambda m: m.group(1) + address + m.group(2), text
     )
     if new == text:
@@ -219,6 +228,8 @@ def update_notifier_url(address):
 
 
 def mdns_host_monitor():
+    global CREATOR_NAME
+
     while True:
         creator_ip = resolve_ipv4(MDNS_HOST)
         radxa_ip = resolve_ipv4(RADXA_MDNS_HOST)
@@ -229,15 +240,22 @@ def mdns_host_monitor():
             dashboard_module.RADXA_IP = radxa_ip
 
         if creator_ip:
+            # The standard name answers: that is what goes into the files.
+            CREATOR_NAME = MDNS_HOST
             # Memory first, then each file on its own.
             apply_creator_ip(creator_ip)
             for step in (save_creator_ip, update_navi, update_notifier_url):
                 try:
-                    step(creator_ip)
+                    step(MDNS_HOST)
                     MDNS_LAST_STATE.pop(step.__name__, None)
                 except Exception as exc:
                     mdns_log(step.__name__,
                              "mDNS %s error: %s" % (step.__name__, exc))
+        elif CREATOR_NAME != MDNS_HOST:
+            # Manually configured host: only follow its address.
+            address = resolve_ipv4(CREATOR_NAME)
+            if address:
+                apply_creator_ip(address)
 
         time.sleep(MDNS_CHECK_INTERVAL)
 
@@ -908,14 +926,17 @@ def klipperscreen_watchdog():
                 continue
 
             if mode == "soc":
-                host, name = CREATOR_IP, "Creator 5 SOC"
+                # host goes into the file, address is for checks here.
+                host, name = CREATOR_NAME, "Creator 5 SOC"
+                address = CREATOR_IP
             else:
                 host, name = "127.0.0.1", "Creator 5 Tunneled"
+                address = host
 
             # se Moonraker non risponde, non toccare nulla
             try:
                 urllib.request.urlopen(
-                    "http://%s:7125/server/info" % host, timeout=5
+                    "http://%s:7125/server/info" % address, timeout=5
                 ).close()
             except OSError:
                 fails = 0
@@ -944,7 +965,7 @@ def klipperscreen_watchdog():
 
                 links = subprocess.run(
                     ["ss", "-Htnp", "state", "established",
-                     "dst", host, "dport", "=", ":7125"],
+                     "dst", address, "dport", "=", ":7125"],
                     capture_output=True, text=True
                 ).stdout
 
@@ -1302,8 +1323,10 @@ LAN_NETWORKS = list(dict.fromkeys(
         ipaddress.ip_network("10.0.0.0/8"),
         ipaddress.ip_network("172.16.0.0/12"),
         ipaddress.ip_network("192.168.0.0/16"),
-        ipaddress.ip_network("%s/24" % CREATOR_IP, strict=False),
-    ]
+    ] + (
+        [ipaddress.ip_network("%s/24" % CREATOR_IP, strict=False)]
+        if re.fullmatch(r"[0-9.]+", CREATOR_IP) else []
+    )
 ))
 
 

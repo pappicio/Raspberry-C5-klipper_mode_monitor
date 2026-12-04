@@ -25,10 +25,10 @@ def load_creator_api():
     config_path = BASE_DIR.parent / "config.json"
     try:
         config = json.loads(config_path.read_text(encoding="utf-8"))
-        creator_ip = str(
-            __import__("ipaddress").IPv4Address(config["creator_ip"])
-        )
-        return f"http://{creator_ip}:8765"
+        creator = str(config["creator_ip"]).strip()
+        if not creator:
+            raise ValueError("empty creator_ip")
+        return f"http://{creator}:8765"
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise RuntimeError(
             f"Unable to load Creator API address from {config_path}: {exc}"
@@ -36,6 +36,8 @@ def load_creator_api():
 
 
 CREATOR_API = load_creator_api()
+# Name used in links opened by the browser.
+CREATOR_NAME = urlsplit(CREATOR_API).hostname
 
 
 # Filled by the mDNS thread of klipper_mode_monitor.py.
@@ -43,11 +45,12 @@ RADXA_IP = None
 
 
 def load_network_info():
+    host = urlsplit(CREATOR_API).hostname or ""
     return {
         "radxa_hostname": "opencreatorsbc.local",
         "radxa_ip": RADXA_IP,
         "creator_hostname": "opencreatorsoc.local",
-        "creator_ip": urlsplit(CREATOR_API).hostname,
+        "creator_ip": host if host.replace(".", "").isdigit() else None,
     }
 
 
@@ -245,7 +248,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
         if path == "/api/go-soc":
             self.send_response(302)
-            self.send_header("Location", f"{CREATOR_API}/go_soc")
+            self.send_header("Location", f"http://{CREATOR_NAME}:8765/go_soc")
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             return

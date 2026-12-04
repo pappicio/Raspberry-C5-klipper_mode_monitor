@@ -32,13 +32,14 @@ done
 log "Validating existing configuration..."
 /usr/bin/python3 - "$CONFIG_FILE" <<'PY'
 import json
-import ipaddress
+import re
 import sys
 
 with open(sys.argv[1], encoding="utf-8") as f:
     config = json.load(f)
 
-ipaddress.IPv4Address(config["creator_ip"])
+if not re.fullmatch(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*", str(config["creator_ip"])):
+    raise SystemExit("Invalid creator_ip in config.json")
 print("Configuration valid. Existing settings preserved.")
 PY
 
