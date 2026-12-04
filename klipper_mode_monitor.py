@@ -226,6 +226,69 @@ def update_navi(address):
         log("navi.json updated: %s" % address)
 
 
+# Creator plugins with a web page: listed in the tunneled Mainsail menu too.
+PLUGIN_LINKS = (
+    ("OpenCreator Commander", 8088, "",
+     "M3,4H21V16H3V4M5,6V14H19V6H5M8,18H16V20H8V18Z", 90),
+    ("OC Notifier", 8888, "/",
+     "M12,8A4,4 0 1,0 12,16A4,4 0 1,0 12,8M12,2A10,10 0 1,0 12,22A10,10 0 0,0 12,2Z", 91),
+    ("Touchscreen Server", 8085, "",
+     "M21,16H3V4H21M21,2H3C1.89,2 1,2.89 1,4V16A2,2 0 0,0 3,18H10V20H8V22H16V20H14V18H21A2,2 0 0,0 23,16V4C23,2.89 22.1,2 21,2Z", 92),
+)
+
+
+def port_open(address, port):
+    try:
+        with socket.create_connection((address, port), timeout=2):
+            return True
+    except OSError:
+        return False
+
+
+def add_plugin_links(address):
+    """Add the missing menu entries for the plugins answering on the Creator."""
+    if not os.path.isfile(NAVI_FILE):
+        return
+    with open(NAVI_FILE, "r", encoding="utf-8") as f:
+        navigation = json.load(f)
+    if not isinstance(navigation, list):
+        raise ValueError("Invalid navi.json structure")
+
+    changed = False
+    for title, port, path, icon, position in PLUGIN_LINKS:
+        present = False
+        for item in navigation:
+            if not isinstance(item, dict):
+                continue
+            try:
+                parsed = urlparse(str(item.get("href", "")))
+                host, item_port = parsed.hostname, parsed.port
+            except ValueError:
+                host, item_port = None, None
+            if item_port == port and host in (MDNS_HOST, address):
+                present = True
+                if host == address:
+                    item["href"] = parsed._replace(
+                        netloc="%s:%d" % (MDNS_HOST, port)).geturl()
+                    changed = True
+            elif item.get("title") == title:
+                present = True
+
+        if not present and port_open(address, port):
+            navigation.append({
+                "title": title,
+                "href": "http://%s:%d%s" % (MDNS_HOST, port, path),
+                "target": "_blank",
+                "icon": icon,
+                "position": position,
+            })
+            changed = True
+            log("navi.json: added %s" % title)
+
+    if changed:
+        atomic_write_json(NAVI_FILE, navigation, 2)
+
+
 def update_notifier_url(address):
     """Notifier tunneled integration: Klipper reads it at its next restart.
 
@@ -255,7 +318,7 @@ def mdns_host_monitor():
 
     while True:
         creator_ip = resolve_ipv4(MDNS_HOST)
-        radxa_ip = get_local_radxa_ipv4()
+        radxa_ip = get_local_radxa_ipv4() or resolve_ipv4(RADXA_MDNS_HOST)
 
         # Cached for the dashboard, which must not wait for mDNS on each load.
         dashboard_module = sys.modules.get("dashboard_server")
@@ -267,6 +330,12 @@ def mdns_host_monitor():
             CREATOR_NAME = MDNS_HOST
             # Memory first, then each file on its own.
             apply_creator_ip(creator_ip)
+            try:
+                add_plugin_links(creator_ip)
+                MDNS_LAST_STATE.pop("add_plugin_links", None)
+            except Exception as exc:
+                mdns_log("add_plugin_links", "Menu links error: %s" % exc)
+
             for step in (save_creator_ip, update_navi, update_notifier_url):
                 try:
                     step(MDNS_HOST)
