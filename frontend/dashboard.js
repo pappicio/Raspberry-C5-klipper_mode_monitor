@@ -7,6 +7,7 @@
     const SYNC_API = new URL("/api/synchronization", document.currentScript.src).href;
     let panel;
     let refreshTimer;
+    const forceUpdateProjects = new Set();
 
     const el = (tag, cls, value) => {
         const node = document.createElement(tag);
@@ -60,29 +61,38 @@
     }
 
 
-    async function updateProject(project, button) {
-        if (!window.confirm(`Update ${project.name} from GitHub?`)) return;
+    async function updateProject(project, button, force = false) {
+        const message = force
+            ? `Force Update ${project.name} from GitHub? This will discard local tracked changes and local commits. Untracked files will be preserved.`
+            : `Update ${project.name} from GitHub?`;
+
+        if (!window.confirm(message)) return;
+
         button.disabled = true;
-        button.textContent = "Updating...";
+        button.textContent = force ? "Forcing update..." : "Updating...";
+
         try {
-            const url = `${PROJECTS_API}/update/${encodeURIComponent(project.id)}`;
+            const url = `${PROJECTS_API}/update/${encodeURIComponent(project.id)}${force ? "?force=1" : ""}`;
             const response = await fetch(url, {
                 method: "POST", headers: { "X-OC-Update": "1" }
             });
             const result = await response.json();
             if (!result.success) throw new Error(result.error || "Update failed");
+
             if (result.restart_failed?.length) {
                 window.alert("Restart by hand: " + result.restart_failed.join(", "));
             }
             if (result.install_needed) {
                 window.alert("install.sh changed: run it by hand over SSH.");
             }
+
             button.textContent = result.restart ? "Restarting..." : "Updated";
             window.setTimeout(() => window.location.reload(), result.restart ? 15000 : 1000);
         } catch (error) {
             window.alert(error.message);
             button.disabled = false;
-            button.textContent = "Update";
+            button.textContent = force ? "Force Update" : "Update";
+
         }
     }
 
@@ -222,6 +232,15 @@
                 update.type = "button";
                 update.addEventListener("click", () => updateProject(project, update));
                 card.appendChild(update);
+            }
+
+            if (project.remote_reachable && project.updates_available > 0) {
+                const forceButton = el("button", "oc-control-button", "Force Update");
+                forceButton.type = "button";
+                forceButton.addEventListener("click", () => {
+                    updateProject(project, forceButton, true);
+                });
+                card.appendChild(forceButton);
             }
 
             block.appendChild(card);

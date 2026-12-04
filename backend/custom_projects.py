@@ -244,8 +244,8 @@ def restart_services(path):
     return failed
 
 
-def update_project(project_id):
-    """Fast-forward one project from GitHub. It never runs install scripts."""
+def update_project(project_id, force=False):
+    """Update one project from GitHub. Force mode discards tracked local changes."""
     if not _update_lock.acquire(blocking=False):
         return {"success": False, "error": "Another update is running"}
 
@@ -262,18 +262,33 @@ def update_project(project_id):
         if run_git(path, "ls-files", "--", "*.pyc"):
             run_git(path, "checkout", "--", "*.pyc")
 
-        if run_git(path, "status", "--porcelain", "--untracked-files=no",
-                   "--", ".", IGNORE_PYCACHE):
+        if (
+            not force
+            and run_git(path, "status", "--porcelain", "--untracked-files=no",
+                        "--", ".", IGNORE_PYCACHE)
+        ):
             return {"success": False,
                     "error": "Local changes present: update refused"}
 
         old = run_git(path, "rev-parse", "HEAD")
-        run_git(path, "merge", "--ff-only", "FETCH_HEAD")
-        changed = run_git(path, "diff", "--name-only", old, "HEAD").splitlines()
+        local_changed = []
+        if force:
+            local_changed = (
+                run_git(path, "diff", "--name-only").splitlines()
+                + run_git(path, "diff", "--cached", "--name-only").splitlines()
+            )
+            run_git(path, "reset", "--hard", "FETCH_HEAD")
+        else:
+            run_git(path, "merge", "--ff-only", "FETCH_HEAD")
+
+        changed = sorted(set(
+            local_changed
+            + run_git(path, "diff", "--name-only", old, "HEAD").splitlines()
+        ))
 
         error = python_error(path)
         if error:
-            run_git(path, "reset", "--keep", old)
+            run_git(path, "reset", "--hard" if force else "--keep", old)
             return {"success": False,
                     "error": "Broken update, rolled back. " + error}
 

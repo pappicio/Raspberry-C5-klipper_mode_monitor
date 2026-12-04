@@ -320,10 +320,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
         if path.startswith(update_prefix):
             # The custom header blocks requests forged by other web pages.
+            force = parse_qs(urlsplit(self.path).query).get("force", ["0"])[0] == "1"
             if self.headers.get("X-OC-Update") != "1":
                 result = {"success": False, "error": "Forbidden"}
             else:
-                result = update_project(path[len(update_prefix):])
+                result = update_project(path[len(update_prefix):], force=force)
             self.send_data(
                 200,
                 json.dumps(result, ensure_ascii=False),
