@@ -89,7 +89,7 @@ def fetch_text(url, timeout=3):
         return None
 
 
-PLUGIN_LINKS_DELAY = 30       # first request after the monitor starts
+PLUGIN_LINKS_DELAY = 10       # first request after the monitor starts
 PLUGIN_LINKS_INTERVAL = 60    # then one request every minute
 PLUGIN_LINKS_CACHE = {"plugins": []}
 
