@@ -5,6 +5,7 @@ import logging
 import os
 import socket
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import URLError, HTTPError
@@ -86,6 +87,43 @@ def fetch_text(url, timeout=3):
             return response.read().decode("utf-8").strip()
     except (URLError, HTTPError, TimeoutError, OSError) as exc:
         return None
+
+
+PLUGIN_LINKS_DELAY = 30       # first request after the monitor starts
+PLUGIN_LINKS_INTERVAL = 60    # then one request every minute
+PLUGIN_LINKS_CACHE = {"plugins": []}
+
+
+def refresh_plugin_links():
+    """Ask the Creator 5 api-server which installed plugins have a web page.
+
+    If the Creator does not answer, the last list is kept.
+    """
+    global PLUGIN_LINKS_CACHE
+    data = fetch_json(f"{CREATOR_API}/api/plugins", 10)
+    plugins = data.get("plugins") if isinstance(data, dict) else None
+    if not isinstance(plugins, list):
+        return
+    PLUGIN_LINKS_CACHE = {
+        "plugins": [
+            {"id": p.get("id"), "name": p.get("name"), "open_link": p.get("open_link")}
+            for p in plugins
+            if isinstance(p, dict) and p.get("open_link")
+        ]
+    }
+
+
+def plugin_links_loop():
+    time.sleep(PLUGIN_LINKS_DELAY)
+    while True:
+        try:
+            refresh_plugin_links()
+        except Exception as exc:
+            logging.warning("Plugin links refresh failed: %s", exc)
+        time.sleep(PLUGIN_LINKS_INTERVAL)
+
+
+threading.Thread(target=plugin_links_loop, name="plugin-links", daemon=True).start()
 
 
 def collect_dashboard():
@@ -259,6 +297,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_data(
                 200,
                 json.dumps(data, ensure_ascii=False),
+                "application/json; charset=utf-8",
+            )
+            return
+
+        if path == "/api/plugin-links":
+            self.send_data(
+                200,
+                json.dumps(PLUGIN_LINKS_CACHE, ensure_ascii=False),
                 "application/json; charset=utf-8",
             )
             return

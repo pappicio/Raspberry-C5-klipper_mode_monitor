@@ -1459,7 +1459,8 @@ class OpenCreatorHandler(FirmwareResHandler):
         dashboard_routes = {
             "/", "/index.html", "/dashboard.js", "/dashboard.css",
             "/api/go-soc", "/api/custom-projects",
-            "/api/synchronization", "/api/dashboard"
+            "/api/synchronization", "/api/dashboard",
+            "/api/plugin-links"
         }
 
         if path in dashboard_routes or path.startswith("/assets/"):

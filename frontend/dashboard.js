@@ -4,6 +4,8 @@
 
     const API = new URL("/api/dashboard", document.currentScript.src).href;
     const PROJECTS_API = new URL("/api/custom-projects", document.currentScript.src).href;
+    const LINKS_API = new URL("/api/plugin-links", document.currentScript.src).href;
+    let pluginLinks = [];
     const SYNC_API = new URL("/api/synchronization", document.currentScript.src).href;
     let panel;
     let refreshTimer;
@@ -94,6 +96,24 @@
             button.textContent = force ? "Force Update" : "Update";
 
         }
+    }
+
+    function renderPluginLinks(parent, plugins) {
+        const links = (plugins || []).filter(
+            item => /^https?:\/\//i.test(item.open_link || "")
+        );
+        if (!links.length) return;
+
+        // Not a <section>: the page layout counts sections by position.
+        const bar = el("nav", "oc-plugin-links");
+        for (const item of links) {
+            const button = el("a", "oc-plugin-link", item.name || item.id);
+            button.href = item.open_link;
+            button.target = "_blank";
+            button.rel = "noopener noreferrer";
+            bar.appendChild(button);
+        }
+        parent.appendChild(bar);
     }
 
     function renderProjects(parent, data) {
@@ -590,10 +610,11 @@
         }
     }
 
-    function render(data, projectData, syncData) {
+    function render(data, projectData, syncData, pluginLinks) {
         const content = document.getElementById("oc-dashboard-content");
         content.replaceChildren();
 
+        renderPluginLinks(content, pluginLinks);
         const printer = section(content, "Printer");
         const addresses = data.network || {};
 
@@ -675,7 +696,16 @@
             let syncData = {};
             if (syncResponse.ok) syncData = await syncResponse.json();
             else syncData = { creator: { _error: `HTTP ${syncResponse.status}` } };
-            render(data, projects, syncData);
+            // A failure here must not break the rest of the dashboard.
+            try {
+                const linksResponse = await fetch(LINKS_API, { cache: "no-store" });
+                if (linksResponse.ok) {
+                    pluginLinks = (await linksResponse.json()).plugins || [];
+                }
+            } catch (error) {
+                console.warn("Plugin links unavailable", error);
+            }
+            render(data, projects, syncData, pluginLinks);
         } catch (error) {
             content.replaceChildren(
                 el("p", "oc-error", `Dashboard connection error: ${error.message}`)
