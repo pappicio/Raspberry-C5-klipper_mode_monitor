@@ -10,7 +10,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import URLError, HTTPError
 from urllib.parse import quote, unquote, urlsplit, parse_qs
-from custom_projects import collect_custom_projects, update_project
+from custom_projects import (collect_custom_projects, update_project,
+                             check_password, start_install, install_status)
 from urllib.request import urlopen
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -268,6 +269,18 @@ def collect_synchronization():
     }
 
 
+def read_password(handler):
+    # A function, not a method: the monitor calls DashboardHandler.do_POST
+    # with its own handler class.
+    try:
+        length = int(handler.headers.get("Content-Length", "0"))
+        if not 0 < length <= 4096:
+            return None
+        return json.loads(handler.rfile.read(length).decode("utf-8")).get("password")
+    except (ValueError, AttributeError, OSError):
+        return None
+
+
 class DashboardHandler(BaseHTTPRequestHandler):
 
     def send_data(self, code, content, content_type):
@@ -289,6 +302,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_header("Location", f"http://{CREATOR_NAME}:8765/go_soc")
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
+            return
+
+        if path == "/api/custom-projects/install-status":
+            job = parse_qs(parsed_url.query).get("job", [""])[0]
+            self.send_data(
+                200,
+                json.dumps(install_status(job), ensure_ascii=False),
+                "application/json; charset=utf-8",
+            )
             return
 
         if path == "/api/custom-projects":
@@ -364,13 +386,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
         sync_prefix = "/api/synchronization/"
         update_prefix = "/api/custom-projects/update/"
 
-        if path.startswith(update_prefix):
-            # The custom header blocks requests forged by other web pages.
+        install_prefix = "/api/custom-projects/install/"
+
+        if path.startswith((update_prefix, install_prefix)):
             force = parse_qs(urlsplit(self.path).query).get("force", ["0"])[0] == "1"
+            password = read_password(self)
+            # The custom header blocks requests forged by other web pages.
             if self.headers.get("X-OC-Update") != "1":
-                result = {"success": False, "error": "Forbidden"}
+                error = "Forbidden"
             else:
+                error = check_password(password)
+            if error:
+                result = {"success": False, "error": error}
+            elif path.startswith(update_prefix):
                 result = update_project(path[len(update_prefix):], force=force)
+            else:
+                result = start_install(path[len(install_prefix):], password, force=force)
             self.send_data(
                 200,
                 json.dumps(result, ensure_ascii=False),

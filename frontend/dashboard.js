@@ -63,40 +63,6 @@
     }
 
 
-    async function updateProject(project, button, force = false) {
-        const message = force
-            ? `Force Update ${project.name} from GitHub? This will discard local tracked changes and local commits. Untracked files will be preserved.`
-            : `Update ${project.name} from GitHub?`;
-
-        if (!window.confirm(message)) return;
-
-        button.disabled = true;
-        button.textContent = force ? "Forcing update..." : "Updating...";
-
-        try {
-            const url = `${PROJECTS_API}/update/${encodeURIComponent(project.id)}${force ? "?force=1" : ""}`;
-            const response = await fetch(url, {
-                method: "POST", headers: { "X-OC-Update": "1" }
-            });
-            const result = await response.json();
-            if (!result.success) throw new Error(result.error || "Update failed");
-
-            if (result.restart_failed?.length) {
-                window.alert("Restart by hand: " + result.restart_failed.join(", "));
-            }
-            if (result.install_needed) {
-                window.alert("install.sh changed: run it by hand over SSH.");
-            }
-
-            button.textContent = result.restart ? "Restarting..." : "Updated";
-            window.setTimeout(() => window.location.reload(), result.restart ? 15000 : 1000);
-        } catch (error) {
-            window.alert(error.message);
-            button.disabled = false;
-            button.textContent = force ? "Force Update" : "Update";
-
-        }
-    }
 
     function renderPluginLinks(parent, plugins) {
         const links = (plugins || []).filter(
@@ -116,155 +82,275 @@
         parent.appendChild(bar);
     }
 
-    function renderProjects(parent, data) {
-        const previous = document.getElementById("oc-community-projects");
-        if (previous) previous.remove();
+    const FILTERS = [
+        ["all", "All", () => true],
+        ["ok", "Up to date", p => p.remote_reachable && !p.dirty && !(p.updates_available > 0)],
+        ["upd", "To update", p => p.updates_available > 0],
+        ["dirty", "Local changes", p => p.dirty],
+        ["off", "Unreachable", p => !p.remote_reachable]
+    ];
+    let projectData = null;
+    let projectFilter = "all";
+    let projectBusy = false;
+    let projectMessage = "";
 
-        const block = section(parent, "Community Projects");
-        block.id = "oc-community-projects";
+    const button = (label, cls, action) => {
+        const node = el("button", cls, label);
+        node.type = "button";
+        node.addEventListener("click", action);
+        return node;
+    };
 
-        const toolbar = el("div", "oc-project-toolbar");
-        const check = el("button", "oc-project-check", "Check GitHub");
-        check.type = "button";
-        check.addEventListener("click", async () => {
-            check.disabled = true;
-            check.textContent = "Checking…";
+    function modal(title) {
+        const back = el("div", "oc-modal");
+        const box = el("div", "oc-modal-box");
+        box.appendChild(el("strong", "", title));
+        back.appendChild(box);
+        document.body.appendChild(back);
+        return { back, box };
+    }
 
+    // Resolves with the password, or null if cancelled.
+    function askPassword(title, text) {
+        return new Promise(resolve => {
+            const { back, box } = modal(title);
+            const form = el("form", "oc-modal-form");
+            form.appendChild(el("p", "", text));
+            const input = el("input", "oc-modal-input");
+            input.type = "password";
+            input.placeholder = "sudo password of the SBC user";
+            input.autocomplete = "current-password";
+            input.required = true;
+            form.appendChild(input);
+
+            const close = value => {
+                back.remove();
+                resolve(value);
+            };
+            const actions = el("div", "oc-modal-actions");
+            actions.appendChild(button("Cancel", "oc-pl-button", () => close(null)));
+            const ok = el("button", "oc-pl-button primary", "Confirm");
+            ok.type = "submit";
+            actions.appendChild(ok);
+            form.appendChild(actions);
+            form.addEventListener("submit", event => {
+                event.preventDefault();
+                close(input.value);
+            });
+            box.appendChild(form);
+            input.focus();
+        });
+    }
+
+    async function postProject(url, password) {
+        const response = await fetch(url, {
+            method: "POST",
+            headers: { "X-OC-Update": "1", "Content-Type": "application/json" },
+            body: JSON.stringify({ password })
+        });
+        return response.json();
+    }
+
+    function setBusy(value, message) {
+        projectBusy = value;
+        projectMessage = message || "";
+        drawProjects();
+    }
+
+    async function updateProject(project, force = false) {
+        const label = force ? "Force Update" : "Update";
+        const password = await askPassword(`${label} ${project.name}`, force
+            ? "This discards local tracked changes and local commits. Untracked files are preserved."
+            : "Update this project from GitHub?");
+        if (password === null) return;
+
+        setBusy(true, `${label}: ${project.name}…`);
+        try {
+            const url = `${PROJECTS_API}/update/${encodeURIComponent(project.id)}${force ? "?force=1" : ""}`;
+            const result = await postProject(url, password);
+            if (!result.success) throw new Error(result.error || "Update failed");
+
+            if (result.restart_failed?.length) {
+                window.alert("Restart by hand: " + result.restart_failed.join(", "));
+            }
+            if (result.install_needed) {
+                window.alert(project.install
+                    ? "The install script changed: press Install."
+                    : "install.sh changed: run it by hand over SSH.");
+            }
+            setBusy(true, result.restart ? "Restarting…" : "Updated.");
+            window.setTimeout(() => window.location.reload(), result.restart ? 15000 : 1000);
+        } catch (error) {
+            window.alert(error.message);
+            setBusy(false);
+        }
+    }
+
+    async function installProject(project) {
+        const password = await askPassword(`Install ${project.name}`,
+            `Run ${project.install} from ${project.path}?` + (project.dirty
+                ? " WARNING: this folder has local changes."
+                : ""));
+        if (password === null) return;
+
+        setBusy(true, `Installing ${project.name}…`);
+        try {
+            const url = `${PROJECTS_API}/install/${encodeURIComponent(project.id)}`;
+            let result = await postProject(url, password);
+            if (result.need_force) {
+                if (!window.confirm("The print state cannot be read.\nAre you sure the printer is not printing?")) {
+                    setBusy(false);
+                    return;
+                }
+                result = await postProject(url + "?force=1", password);
+            }
+            if (!result.success) throw new Error(result.error || "Install failed");
+            showInstallLog(project, result.job);
+        } catch (error) {
+            window.alert(error.message);
+            setBusy(false);
+        }
+    }
+
+    function showInstallLog(project, job) {
+        const { back, box } = modal(`Install ${project.name}`);
+        const status = el("p", "", "Running…");
+        const output = el("pre", "", "");
+        let closed = false;
+        box.append(status, output, button("Close", "oc-pl-button", () => {
+            closed = true;
+            back.remove();
+            setBusy(false);
+        }));
+
+        const deadline = Date.now() + 16 * 60000;
+        const poll = async () => {
+            if (closed) return;
             try {
                 const response = await fetch(
-                    PROJECTS_API + "?refresh=1",
+                    `${PROJECTS_API}/install-status?job=${encodeURIComponent(job)}`,
                     { cache: "no-store" }
                 );
-                if (!response.ok) throw new Error(`HTTP ${response.status}`);
-                renderProjects(parent, await response.json());
-            } catch (error) {
-                check.disabled = false;
-                check.textContent = "Retry check";
-                message.textContent = `GitHub check failed: ${error.message}`;
-            }
-        });
-        toolbar.appendChild(check);
-        block.appendChild(toolbar);
-
-        const message = el("p", "oc-project-empty", "");
-        block.appendChild(message);
-
-        if (data?.error) {
-            message.textContent = data.error;
-            return;
-        }
-
-        const projects = data?.projects || [];
-
-        if (!projects.length) {
-            message.textContent = "No compatible projects detected.";
-            return;
-        }
-
-        message.textContent = `${projects.length} compatible project(s) detected.`;
-
-        for (const project of projects) {
-            const card = el("article", "oc-project-card");
-
-            const heading = el("div", "oc-project-heading");
-            heading.appendChild(el("strong", "oc-project-name", project.name || project.id));
-
-            let status = "GitHub unavailable";
-            let statusClass = "oc-bad";
-
-            if (project.remote_reachable) {
-                if (project.dirty) {
-                    status = "Local changes";
-                    statusClass = "oc-warning";
-                } else if (project.updates_available > 0) {
-                    status = `${project.updates_available} update(s)`;
-                    statusClass = "oc-warning";
-                } else {
-                    status = "Up to date";
-                    statusClass = "oc-good";
+                const result = await response.json();
+                if (!result.success) throw new Error(result.error);
+                output.textContent = result.log;
+                output.scrollTop = output.scrollHeight;
+                if (!result.running) {
+                    status.textContent = result.exit_code === 0
+                        ? "Completed."
+                        : `Failed (exit code ${result.exit_code ?? "unknown"}).`;
+                    status.className = result.exit_code === 0 ? "oc-good" : "oc-bad";
+                    return;
                 }
+                status.textContent = "Running…";
+            } catch (_) {
+                // The monitor may be restarting itself: keep trying.
+                status.textContent = "Waiting for the monitor…";
             }
+            if (Date.now() < deadline) window.setTimeout(poll, 2000);
+        };
+        poll();
+    }
 
-            heading.appendChild(el("span", `oc-project-status ${statusClass}`, status));
-            card.appendChild(heading);
-
-            if (project.description) {
-                card.appendChild(el("p", "oc-project-description", project.description));
-            }
-
-            const details = [];
-            if (project.author) details.push(`By ${project.author}`);
-            if (project.repository) details.push(project.repository);
-            if (project.branch) details.push(`Branch: ${project.branch}`);
-
-            card.appendChild(el("div", "oc-project-meta", details.join(" · ")));
-
-            if (Array.isArray(project.components) && project.components.length) {
-                const components = el("div", "oc-project-components");
-                for (const component of project.components) {
-                    components.appendChild(
-                        el("span", "oc-project-component", component)
-                    );
-                }
-                card.appendChild(components);
-            }
-
-            const commits = el("div", "oc-project-commits");
-            commits.textContent =
-                `Local: ${(project.local_commit || "Unknown").slice(0, 7)}`
-                + ` · GitHub: ${(project.remote_commit || "Unavailable").slice(0, 7)}`;
-            card.appendChild(commits);
-
-            if (project.local_ahead > 0) {
-                card.appendChild(el(
-                    "p", "oc-project-warning",
-                    `${project.local_ahead} local commit(s) not present on GitHub`
-                ));
-            }
-
-            if (project.dirty) {
-                card.appendChild(el(
-                    "p", "oc-project-warning",
-                    "The local repository contains uncommitted changes."
-                ));
-            }
-
-            if (project.error) {
-                card.appendChild(el(
-                    "p", "oc-project-warning",
-                    `GitHub: ${project.error}`
-                ));
-            }
-
-            if (
-                typeof project.repository === "string"
-                && /^https:\/\/github\.com\/[^/]+\/[^/]+\/?$/.test(project.repository)
-            ) {
-                const link = el("a", "oc-project-link", "Open GitHub repository ↗");
-                link.href = project.repository;
-                link.target = "_blank";
-                link.rel = "noopener noreferrer";
-                card.appendChild(link);
-            }
-
-            if (project.remote_reachable && project.updates_available > 0) {
-                const update = el("button", "oc-control-button", "Update");
-                update.type = "button";
-                update.addEventListener("click", () => updateProject(project, update));
-                card.appendChild(update);
-            }
-
-            if (project.remote_reachable && project.updates_available > 0) {
-                const forceButton = el("button", "oc-control-button", "Force Update");
-                forceButton.type = "button";
-                forceButton.addEventListener("click", () => {
-                    updateProject(project, forceButton, true);
-                });
-                card.appendChild(forceButton);
-            }
-
-            block.appendChild(card);
+    async function checkProjects() {
+        setBusy(true, "Checking GitHub…");
+        try {
+            const response = await fetch(PROJECTS_API + "?refresh=1", { cache: "no-store" });
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            projectData = await response.json();
+            setBusy(false);
+        } catch (error) {
+            setBusy(false, `GitHub check failed: ${error.message}`);
         }
+    }
+
+    function projectCard(project) {
+        const card = el("article", "oc-pl-card");
+        card.appendChild(el("h4", "", project.name || project.id));
+
+        const badges = el("div", "oc-pl-badges");
+        const badge = (text, color) =>
+            badges.appendChild(el("span", `oc-pl-badge ${color}`, text));
+        if (!project.remote_reachable) badge("GitHub unavailable", "red");
+        else if (project.updates_available > 0) badge(`${project.updates_available} update(s)`, "orange");
+        else badge("Up to date", "green");
+        if (project.local_ahead > 0) badge(`${project.local_ahead} local commit(s)`, "blue");
+        if (project.dirty) badge("Local changes", "red");
+        card.appendChild(badges);
+
+        card.appendChild(el("p", "", project.description || ""));
+        if (project.components?.length) {
+            card.appendChild(el("small", "", project.components.join(" · ")));
+        }
+        card.appendChild(el("small", "", [
+            project.author && `By ${project.author}`,
+            project.branch,
+            `Local ${(project.local_commit || "unknown").slice(0, 7)}`,
+            `GitHub ${(project.remote_commit || "unavailable").slice(0, 7)}`
+        ].filter(Boolean).join(" · ")));
+
+        if (/^https:\/\/github\.com\/[^/]+\/[^/]+\/?$/.test(project.repository || "")) {
+            const link = el("a", "oc-project-link", project.repository);
+            link.href = project.repository;
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            card.appendChild(link);
+        }
+        if (project.error) card.appendChild(el("p", "oc-project-warning", `GitHub: ${project.error}`));
+
+        const actions = el("div", "oc-pl-actions");
+        const add = (label, cls, action) => {
+            const node = button(label, cls, action);
+            node.disabled = projectBusy;
+            actions.appendChild(node);
+        };
+        if (project.remote_reachable) {
+            if (project.updates_available > 0) {
+                add("Update", "oc-pl-button primary", () => updateProject(project));
+            }
+            if (project.updates_available > 0 || project.dirty || project.local_ahead > 0) {
+                add("Force Update", "oc-pl-button danger", () => updateProject(project, true));
+            }
+        }
+        if (project.install) add("Install", "oc-pl-button", () => installProject(project));
+        card.appendChild(actions);
+        return card;
+    }
+
+    function drawProjects() {
+        const block = document.getElementById("oc-community-projects");
+        if (!block) return;
+        block.replaceChildren(el("h3", "", "Community Projects"));
+
+        const bar = el("div", "oc-pl-bar");
+        const check = button("Check for updates", "oc-pl-button primary", checkProjects);
+        check.disabled = projectBusy;
+        bar.append(check, el("span", "oc-pl-message",
+            projectMessage || projectData?.error || ""));
+        block.appendChild(bar);
+
+        const projects = projectData?.projects || [];
+        const tiles = el("div", "oc-pl-tiles");
+        for (const [key, label, test] of FILTERS) {
+            const tile = button("", key === projectFilter ? "oc-pl-tile active" : "oc-pl-tile", () => {
+                projectFilter = key;
+                drawProjects();
+            });
+            tile.append(el("strong", "", String(projects.filter(test).length)), el("small", "", label));
+            tiles.appendChild(tile);
+        }
+        block.appendChild(tiles);
+
+        const grid = el("div", "oc-pl-grid");
+        const test = FILTERS.find(item => item[0] === projectFilter)[2];
+        projects.filter(test).forEach(project => grid.appendChild(projectCard(project)));
+        block.appendChild(grid);
+    }
+
+    function renderProjects(parent, data) {
+        projectData = data;
+        section(parent, "Community Projects").id = "oc-community-projects";
+        drawProjects();
     }
 
     function renderControls(parent, data) {

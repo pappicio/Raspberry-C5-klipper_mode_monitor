@@ -1,5 +1,6 @@
 {
   "schema": 1,
+  "install": "install.sh",
   "id": "Opencreator_tunneled_mode_monitor",
   "name": "Opencreator tunneled Mode Monitor",
   "description": "Creator 5 Tunneled mode monitor and dashboard",

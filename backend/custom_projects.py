@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 import json
 import os
+import pwd
 import re
+import secrets
+import shlex
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -150,6 +154,7 @@ def discover_projects():
                 "local_commit": local_commit,
                 "dirty": dirty,
                 "path": str(folder),
+                "install": install_script(folder, manifest),
                 "remote_reachable": False,
                 "remote_commit": None,
                 "updates_available": None,
@@ -309,3 +314,207 @@ def update_project(project_id, force=False):
 
     finally:
         _update_lock.release()
+
+
+# ---------------------------------------------------------------------------
+# Password protected actions. The password is never stored: for an install it
+# stays in a RAM file (readable only by this user) until the script ends.
+# ---------------------------------------------------------------------------
+
+UNIX_CHKPWD = next(
+    (p for p in ("/usr/sbin/unix_chkpwd", "/sbin/unix_chkpwd") if os.path.exists(p)),
+    None
+)
+INSTALL_UNIT = "oc-project-install"
+JOB_DIR = Path.home() / ".cache" / INSTALL_UNIT
+RAM_DIR = "/dev/shm"
+_auth_lock = threading.Lock()
+_failures = []
+
+
+def current_user():
+    return pwd.getpwuid(os.getuid()).pw_name
+
+
+def check_password(password):
+    """None if the password of this user is right, otherwise the error text."""
+    if not isinstance(password, str) or not password or "\n" in password or "\0" in password:
+        return "Password required"
+    if UNIX_CHKPWD is None:
+        return "Cannot verify passwords on this system (unix_chkpwd missing)"
+
+    with _auth_lock:
+        now = time.time()
+        _failures[:] = [t for t in _failures if now - t < 60]
+        if len(_failures) >= 5:
+            return "Too many wrong passwords: wait one minute"
+        try:
+            # unix_chkpwd, not sudo: with NOPASSWD sudo accepts any password.
+            result = subprocess.run(
+                [UNIX_CHKPWD, current_user(), "nullok"],
+                input=password.encode("utf-8") + b"\0",
+                capture_output=True, timeout=15
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return "Password check failed: %s" % exc
+        if result.returncode != 0:
+            _failures.append(now)
+            time.sleep(1)
+            return "Wrong password"
+    return None
+
+
+def install_script(folder, manifest):
+    """Name of the install script declared by the project, or None."""
+    name = manifest.get("install")
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\.sh", name):
+        return None
+    script = folder / name
+    if not script.is_file() or script.resolve().parent != folder.resolve():
+        return None
+    return name
+
+
+def moonraker_get(path):
+    with urlopen("http://127.0.0.1:7125" + path, timeout=5) as response:
+        return json.loads(response.read().decode("utf-8"))["result"]
+
+
+def print_state():
+    """"busy", "idle" or "unknown" for the printer driven by this host."""
+    try:
+        if moonraker_get("/server/info").get("klippy_state") != "ready":
+            return "idle"
+        status = moonraker_get("/printer/objects/query?print_stats")["status"]
+        state = status["print_stats"]["state"]
+        return "busy" if state in ("printing", "paused") else "idle"
+    except (OSError, ValueError, KeyError, TypeError):
+        return "unknown"
+
+
+def install_running():
+    try:
+        return subprocess.run(
+            ["systemctl", "is-active", INSTALL_UNIT + ".service"],
+            capture_output=True, text=True, timeout=10
+        ).stdout.strip() in ("active", "activating", "deactivating")
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def start_install(project_id, password, force=False):
+    """Run the project's install script in its own systemd unit.
+
+    A separate unit survives when the script restarts this monitor.
+    The caller must have checked the password.
+    """
+    if not _update_lock.acquire(blocking=False):
+        return {"success": False, "error": "Another operation is running"}
+
+    secret = None
+    try:
+        project = next((p for p in collect_custom_projects()["projects"]
+                        if p["id"] == project_id), None)
+        if project is None or not project.get("install"):
+            return {"success": False, "error": "This project has no install script"}
+        if install_running():
+            return {"success": False, "error": "An installation is already running"}
+
+        state = print_state()
+        if state == "busy":
+            return {"success": False, "error": "Print in progress or paused: install blocked"}
+        if state == "unknown" and not force:
+            return {"success": False, "need_force": True,
+                    "error": "Cannot read the print state"}
+
+        folder = Path(project["path"])
+        script = folder / project["install"]
+        with script.open("rb") as f:
+            shell = "bash" if b"bash" in f.readline() else "sh"
+
+        JOB_DIR.mkdir(parents=True, exist_ok=True)
+        os.chmod(JOB_DIR, 0o700)
+        log_file, rc_file = JOB_DIR / "install.log", JOB_DIR / "install.rc"
+        for old in (log_file, rc_file):
+            if old.exists():
+                old.unlink()
+
+        handle, secret = tempfile.mkstemp(prefix="oc-", dir=RAM_DIR)
+        with os.fdopen(handle, "w") as f:
+            f.write(password + "\n")
+
+        askpass = JOB_DIR / "askpass.sh"
+        askpass.write_text("#!/bin/sh\ncat %s\n" % shlex.quote(secret))
+        os.chmod(askpass, 0o700)
+
+        runner = JOB_DIR / "run.sh"
+        runner.write_text(
+            "#!/bin/sh\n"
+            "trap 'rm -f %(secret)s' EXIT\n"
+            "trap 'exit 1' HUP INT TERM\n"
+            # sudo falls back to askpass without a terminal only if DISPLAY is set
+            "export SUDO_ASKPASS=%(askpass)s\n"
+            "export DISPLAY=\"${DISPLAY:-:0}\"\n"
+            "cd %(folder)s || exit 1\n"
+            "%(shell)s %(script)s </dev/null >%(log)s 2>&1\n"
+            "echo $? >%(rc)s\n" % {
+                "secret": shlex.quote(secret),
+                "askpass": shlex.quote(str(askpass)),
+                "folder": shlex.quote(str(folder)),
+                "shell": shell,
+                "script": shlex.quote("./" + project["install"]),
+                "log": shlex.quote(str(log_file)),
+                "rc": shlex.quote(str(rc_file)),
+            }
+        )
+
+        job = secrets.token_hex(16)
+        (JOB_DIR / "job").write_text(job)
+
+        user = pwd.getpwuid(os.getuid())
+        # No terminal here, so sudo inside the script uses SUDO_ASKPASS.
+        started = subprocess.run(
+            ["sudo", "-k", "-S", "-p", "", "systemd-run",
+             "--unit=" + INSTALL_UNIT, "--collect",
+             "--uid=%d" % user.pw_uid, "--gid=%d" % user.pw_gid,
+             "--setenv=HOME=" + user.pw_dir, "--setenv=USER=" + user.pw_name,
+             "--property=RuntimeMaxSec=900",
+             "/bin/sh", str(runner)],
+            input=password + "\n", capture_output=True, text=True, timeout=30
+        )
+        if started.returncode != 0:
+            return {"success": False,
+                    "error": "Cannot start (is this user allowed to use sudo?): "
+                             + started.stderr.strip()[-500:]}
+
+        secret = None   # now removed by run.sh
+        with _lock:
+            _cache["projects"] = None
+        return {"success": True, "job": job}
+
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"success": False, "error": str(exc)}
+
+    finally:
+        if secret and os.path.exists(secret):
+            os.unlink(secret)
+        _update_lock.release()
+
+
+def install_status(job):
+    """Log and result of the last installation, only for who started it."""
+    try:
+        if not job or not secrets.compare_digest(job, (JOB_DIR / "job").read_text()):
+            return {"success": False, "error": "Unknown job"}
+        log_file, rc_file = JOB_DIR / "install.log", JOB_DIR / "install.rc"
+        running = not rc_file.exists() and install_running()
+        text = ""
+        if log_file.exists():
+            text = log_file.read_bytes()[-20000:].decode("utf-8", "replace")
+        code = None
+        if rc_file.exists():
+            value = rc_file.read_text().strip()
+            code = int(value) if value.isdigit() else None
+        return {"success": True, "running": running, "exit_code": code, "log": text}
+    except (OSError, TypeError, ValueError) as exc:
+        return {"success": False, "error": str(exc)}

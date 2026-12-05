@@ -1459,6 +1459,7 @@ class OpenCreatorHandler(FirmwareResHandler):
         dashboard_routes = {
             "/", "/index.html", "/dashboard.js", "/dashboard.css",
             "/api/go-soc", "/api/custom-projects",
+            "/api/custom-projects/install-status",
             "/api/synchronization", "/api/dashboard",
             "/api/plugin-links"
         }
@@ -1476,6 +1477,7 @@ class OpenCreatorHandler(FirmwareResHandler):
         if (
             path.startswith("/api/synchronization/")
             or path.startswith("/api/custom-projects/update/")
+            or path.startswith("/api/custom-projects/install/")
             or path in ("/api/screen/grumpy", "/api/screen/helix")
         ):
             if not self.check_access():
