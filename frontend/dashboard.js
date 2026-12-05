@@ -271,7 +271,7 @@
         const controls = section(parent, "Controls");
         const actions = el("div", "oc-control-actions");
 
-        const goSoc = el("button", "oc-control-button", "Go SoC");
+        const goSoc = el("button", "oc-control-button", "Switch to SOC");
         goSoc.type = "button";
         goSoc.disabled = data.soc.mode !== "tunneled";
         goSoc.addEventListener("click", () => {
