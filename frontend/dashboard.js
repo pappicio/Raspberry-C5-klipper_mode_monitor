@@ -447,7 +447,13 @@
                 const offsets = data.offsets || {};
                 const tools = ["t0", "t1", "t2", "t3"]
                     .map(key => {
-                        const value = offsets[key];
+                        // flat keys (t0_offset_x/y/z) or a nested "offsets" object
+                        const value = offsets[key] ||
+                            (data[`${key}_offset_x`] !== undefined
+                                ? { x: data[`${key}_offset_x`],
+                                    y: data[`${key}_offset_y`],
+                                    z: data[`${key}_offset_z`] }
+                                : null);
                         return value
                             ? `${key.toUpperCase()}: X ${Number(value.x).toFixed(3)}, Y ${Number(value.y).toFixed(3)}, Z ${Number(value.z).toFixed(3)}`
                             : `${key.toUpperCase()}: unavailable`;
