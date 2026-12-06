@@ -473,7 +473,7 @@
         const state = status === "Synced" ? "good"
             : status === "Different" || status === "Conflict" ? "warning"
             : "bad";
-        row(parent, "Sync status", status, state);
+        row(parent, "Sync status", status, state, "oc-status-row");
     }
 
     function renderSyncButton(parent, item, status, mode) {
@@ -553,11 +553,17 @@
             const a = parseToolchanges(local);
             const b = creatorReachable ? parseToolchanges(remote) : null;
 
-            if (a) row(card, "External Host", formatToolchanges(a));
-            else row(card, "External Host", "Unavailable", "bad");
-
-            if (b) row(card, "Creator 5", formatToolchanges(b));
-            else row(card, "Creator 5", "Unavailable", "bad");
+            // One value at a time: External Host, then Creator 5, so a
+            // difference is easy to see; differing pairs are highlighted.
+            for (const key of ["TOTAL", "T0", "T1", "T2", "T3"]) {
+                const diff = a && b && String(a[key]) !== String(b[key]);
+                if (a) row(card, `${key} · External Host`, String(a[key] ?? "—"),
+                    diff ? "warning" : null, "oc-nozzle-hours-row");
+                if (b) row(card, `${key} · Creator 5`, String(b[key] ?? "—"),
+                    diff ? "warning" : null, "oc-nozzle-hours-row");
+            }
+            if (!a) row(card, "External Host", "Unavailable", "bad");
+            if (!b) row(card, "Creator 5", "Unavailable", "bad");
 
             if (a && b) {
                 const status = local.trim() === remote.trim()
@@ -583,13 +589,14 @@
 
             for (let i = 0; i < 4; i++) {
                 const key = keys[i];
+                const diff = validA && validB && a[key] !== b[key];
                 if (validA) {
                     row(card, `T${i} · External Host`,
-                        `${(a[key] / 3600).toFixed(2)} h`, null, "oc-nozzle-hours-row");
+                        `${(a[key] / 3600).toFixed(2)} h`, diff ? "warning" : null, "oc-nozzle-hours-row");
                 }
                 if (validB) {
                     row(card, `T${i} · Creator 5`,
-                        `${(b[key] / 3600).toFixed(2)} h`, null, "oc-nozzle-hours-row");
+                        `${(b[key] / 3600).toFixed(2)} h`, diff ? "warning" : null, "oc-nozzle-hours-row");
                 }
             }
 
@@ -628,25 +635,21 @@
             const validA = !!a && typeof a.exists === "boolean";
             const validB = !!b && typeof b.exists === "boolean";
 
-            if (validA) {
-                row(card, "External Host",
-                    a.exists ? `Present · ${fileDate(a)}` : "Missing");
-                if (a.exists) {
-                    row(card, "External Host data", calibrationDetails(filename, a));
-                }
-            } else {
-                row(card, "External Host", "Unavailable", "bad");
-            }
+            // External Host / Creator 5 one above the other for each value
+            const diffPresent = validA && validB && a.exists !== b.exists;
+            const dataA = validA && a.exists ? calibrationDetails(filename, a) : null;
+            const dataB = validB && b.exists ? calibrationDetails(filename, b) : null;
+            const diffData = dataA !== null && dataB !== null && dataA !== dataB;
 
-            if (validB) {
-                row(card, "Creator 5",
-                    b.exists ? `Present · ${fileDate(b)}` : "Missing");
-                if (b.exists) {
-                    row(card, "Creator 5 data", calibrationDetails(filename, b));
-                }
-            } else {
-                row(card, "Creator 5", "Unavailable", "bad");
-            }
+            if (validA) row(card, "External Host",
+                a.exists ? `Present · ${fileDate(a)}` : "Missing", diffPresent ? "warning" : null);
+            else row(card, "External Host", "Unavailable", "bad");
+            if (validB) row(card, "Creator 5",
+                b.exists ? `Present · ${fileDate(b)}` : "Missing", diffPresent ? "warning" : null);
+            else row(card, "Creator 5", "Unavailable", "bad");
+
+            if (dataA !== null) row(card, "External Host data", dataA, diffData ? "warning" : null);
+            if (dataB !== null) row(card, "Creator 5 data", dataB, diffData ? "warning" : null);
 
             if (validA && validB) {
                 let status;
@@ -702,10 +705,14 @@
 
         renderPluginLinks(content, pluginLinks);
         const printer = section(content, "Printer");
+        // Rows go in a card with a subtitle, like the Toolchanges card.
+        const info = el("article", "oc-sync-card oc-info-card");
+        info.appendChild(el("h4", "", "Infos"));
+        printer.appendChild(info);
         const addresses = data.network || {};
 
         row(
-            printer,
+            info,
             "SBC name: " + (addresses.radxa_hostname || "opencreatorsbc.local") + " - IP:",
             addresses.radxa_ip || "Unavailable",
             addresses.radxa_ip ? "good" : "bad",
@@ -713,31 +720,32 @@
         );
 
         row(
-            printer,
+            info,
             "SOC name: " + (addresses.creator_hostname || "opencreatorsoc.local") + " - IP:",
             addresses.creator_ip || "Unavailable",
             data.creator.reachable ? "good" : "bad",
             "oc-sbc-row"
         );
 
-        row(printer, "Klipper", data.printer.connected
+        row(info, "Klipper", data.printer.connected
             ? data.printer.state : "Disconnected",
             data.printer.connected ? "good" : "bad");
-        row(printer, "Print state",
+        row(info, "Print state",
             data.printer.print?.state || "Unknown");
-        row(printer, "Creator 5 API",
+        row(info, "Creator 5 API",
             data.creator.reachable ? "Online" : "Offline",
             data.creator.reachable ? "good" : "bad");
-        row(printer, "SoC mode",
+        row(info, "SoC mode",
             data.soc.mode || "Unavailable",
             data.soc.mode ? "good" : "bad");
-        row(printer, "Screen",
+        row(info, "Screen",
             data.creator.screen || "Unknown");
 
         renderControls(printer, data);
         renderSynchronization(content, syncData);
 
         const temps = section(content, "Temperatures");
+        temps.classList.add("oc-flow");
         row(
             temps,
             `External Host (${data.external_host_name || "Unknown"})`,
@@ -749,6 +757,7 @@
         row(temps, "Bed", temperature(data.temperatures.bed));
 
         const mcus = section(content, "MCU boards");
+        mcus.classList.add("oc-flow");
         for (const [name, info] of Object.entries(data.mcus)) {
             row(mcus, name.replace("mcu ", "").toUpperCase(),
                 info.connected ? (info.chip || "Connected") : "Unavailable",
