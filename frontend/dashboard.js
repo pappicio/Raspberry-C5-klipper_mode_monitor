@@ -46,6 +46,29 @@
         parent.appendChild(line);
     };
 
+    const printState = print => {
+        const state = print?.state || "Unknown";
+        return ["printing", "paused"].includes(state) && Number.isFinite(print.progress)
+            ? `${state} (${Math.floor(print.progress * 100)}%)`
+            : state;
+    };
+
+    // In soc mode Klipper runs on the other side: link to its Mainsail.
+    const showRemote = (info, data) => {
+        if (data.soc?.mode !== "soc") return;
+        const host = data.network?.creator_hostname || "opencreatorsoc.local";
+        for (const line of info.querySelectorAll("[data-remote] .oc-value")) {
+            const link = el("a", "", "On SoC ↗");
+            link.href = `${window.location.protocol}//${host}/`;
+            link.target = "_blank";
+            link.rel = "noopener";
+            link.title = "Open the On SoC Mainsail";
+            link.style.color = "inherit";
+            line.className = "oc-value oc-good";
+            line.replaceChildren(link);
+        }
+    };
+
     const temperature = value =>
         value && Number.isFinite(value.temperature)
             ? `${value.temperature.toFixed(1)} °C`
@@ -754,8 +777,11 @@
         row(info, "Klipper", data.printer.connected
             ? data.printer.state : "Disconnected",
             data.printer.connected ? "good" : "bad");
+        info.lastElementChild.dataset.remote = "";
         row(info, "Print state",
-            data.printer.print?.state || "Unknown");
+            printState(data.printer.print));
+        info.lastElementChild.dataset.remote = "";
+        showRemote(info, data);
         row(info, "Creator 5 API",
             data.creator.reachable ? "Online" : "Offline",
             data.creator.reachable ? "good" : "bad");

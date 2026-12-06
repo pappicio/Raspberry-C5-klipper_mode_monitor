@@ -57,7 +57,7 @@ def load_network_info():
 
 
 OBJECTS = [
-    "webhooks", "print_stats", "extruder", "heater_bed", "toolhead",
+    "webhooks", "print_stats", "display_status", "virtual_sdcard", "extruder", "heater_bed", "toolhead",
     "mcu", "mcu eboard", "mcu eheaterboard", "mcu levelboard",
     "temperature_host OrangePi3W_mcu",
     "temperature_sensor mainboard_mcu",
@@ -164,6 +164,15 @@ def plugin_links_loop():
 threading.Thread(target=plugin_links_loop, name="plugin-links", daemon=True).start()
 
 
+def dashboard_print_progress(status):
+    # display_status follows M73 from the slicer; virtual_sdcard is the fallback.
+    for name in ("display_status", "virtual_sdcard"):
+        value = (status.get(name) or {}).get("progress")
+        if isinstance(value, (int, float)):
+            return value
+    return None
+
+
 def collect_dashboard():
     query = "&".join(quote(name, safe="") for name in OBJECTS)
     printer_data = fetch_json(
@@ -251,7 +260,10 @@ def collect_dashboard():
             "state": server_info.get("result", {}).get(
                 "klippy_state", "unknown"
             ),
-            "print": printer_status.get("print_stats", {}),
+            "print": dict(
+                printer_status.get("print_stats") or {},
+                progress=dashboard_print_progress(printer_status)
+            ),
             "webhooks": printer_status.get("webhooks", {}),
         },
         "temperatures": temperatures,
