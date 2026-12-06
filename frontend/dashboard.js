@@ -118,7 +118,7 @@
             form.appendChild(el("p", "", text));
             const input = el("input", "oc-modal-input");
             input.type = "password";
-            input.placeholder = "sudo password of the SBC user";
+            input.placeholder = "sudo password of the SBC (Raspberry) user";
             input.autocomplete = "current-password";
             input.required = true;
             form.appendChild(input);
