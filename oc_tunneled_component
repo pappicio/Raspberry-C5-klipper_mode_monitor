@@ -4,7 +4,6 @@
   "id": "Opencreator_tunneled_mode_monitor",
   "name": "OC Tunneled Mode Monitor",
   "description": "Creator 5 Tunneled mode monitor and dashboard",
-  "open_link": "http://opencreatorsbc.local:8888",
   "author": "pappicio",
   "repository": "https://github.com/pappicio/Raspberry-C5-klipper_mode_monitor",
   "components": [
