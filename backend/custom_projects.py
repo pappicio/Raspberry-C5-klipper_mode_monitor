@@ -155,6 +155,7 @@ def discover_projects():
                 "dirty": dirty,
                 "path": str(folder),
                 "install": install_script(folder, manifest),
+                "open_link": open_link(manifest),
                 "remote_reachable": False,
                 "remote_commit": None,
                 "updates_available": None,
@@ -361,6 +362,15 @@ def check_password(password):
             _failures.append(now)
             time.sleep(1)
             return "Wrong password"
+    return None
+
+
+def open_link(manifest):
+    """The optional "open_link" of the manifest: an http(s) address the
+    dashboard opens in a new tab, or None."""
+    link = manifest.get("open_link")
+    if isinstance(link, str) and re.fullmatch(r"https?://[^\s<>\"']+", link.strip()):
+        return link.strip()
     return None
 
 

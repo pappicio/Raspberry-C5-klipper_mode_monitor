@@ -96,22 +96,52 @@ PLUGIN_LINKS_CACHE = {"plugins": []}
 
 
 def refresh_plugin_links():
-    """Ask the Creator 5 api-server which installed plugins have a web page.
-
-    If the Creator does not answer, the last list is kept.
-    """
+    """Combine Creator 5 plugin links with locally discovered project links."""
     global PLUGIN_LINKS_CACHE
+
     data = fetch_json(f"{CREATOR_API}/api/plugins", 10)
-    plugins = data.get("plugins") if isinstance(data, dict) else None
-    if not isinstance(plugins, list):
-        return
-    PLUGIN_LINKS_CACHE = {
-        "plugins": [
-            {"id": p.get("id"), "name": p.get("name"), "open_link": p.get("open_link")}
-            for p in plugins
+
+    # Keep the previous Creator list if its API is unavailable.
+    creator_plugins = PLUGIN_LINKS_CACHE.get("plugins", [])
+
+    if isinstance(data, dict) and isinstance(data.get("plugins"), list):
+        creator_plugins = [
+            {
+                "id": p.get("id"),
+                "name": p.get("name"),
+                "open_link": p.get("open_link"),
+            }
+            for p in data["plugins"]
             if isinstance(p, dict) and p.get("open_link")
         ]
-    }
+
+    merged = {}
+
+    for plugin in creator_plugins:
+        key = str(plugin.get("id") or plugin.get("open_link"))
+        merged[key] = plugin
+
+    # Add projects discovered from local oc_tunneled_component manifests.
+    try:
+        local_data = collect_custom_projects(force=False)
+        projects = local_data.get("projects", []) if isinstance(local_data, dict) else []
+
+        for project in projects:
+            if not isinstance(project, dict) or not project.get("open_link"):
+                continue
+
+            key = str(project.get("id") or project.get("open_link"))
+            merged[key] = {
+                "id": project.get("id"),
+                "name": project.get("name"),
+                "open_link": project.get("open_link"),
+                "source": "local",
+            }
+
+    except Exception as exc:
+        logging.warning("Local plugin links discovery failed: %s", exc)
+
+    PLUGIN_LINKS_CACHE = {"plugins": list(merged.values())}
 
 
 def plugin_links_loop():

@@ -472,3 +472,11 @@ body {
     border-top: 1px solid #ffffff18;
     margin-top: 4px;
 }
+
+a.oc-pl-button { display: inline-block; text-decoration: none; }
+
+
+/* Locally discovered Mode Monitor project links */
+.oc-plugin-link-local {
+    background: rgba(0, 0, 0, 0.16);
+}

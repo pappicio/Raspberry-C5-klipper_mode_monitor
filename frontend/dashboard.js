@@ -73,7 +73,13 @@
         // Not a <section>: the page layout counts sections by position.
         const bar = el("nav", "oc-plugin-links");
         for (const item of links) {
-            const button = el("a", "oc-plugin-link", item.name || item.id);
+            const button = el(
+                "a",
+                item.source === "local"
+                    ? "oc-plugin-link oc-plugin-link-local"
+                    : "oc-plugin-link",
+                item.name || item.id
+            );
             button.href = item.open_link;
             button.target = "_blank";
             button.rel = "noopener noreferrer";
@@ -299,6 +305,14 @@
         if (project.error) card.appendChild(el("p", "oc-project-warning", `GitHub: ${project.error}`));
 
         const actions = el("div", "oc-pl-actions");
+        // "open_link" of the manifest: opens that address in a new tab
+        if (/^https?:\/\//i.test(project.open_link || "")) {
+            const open = el("a", "oc-pl-button primary", "Open");
+            open.href = project.open_link;
+            open.target = "_blank";
+            open.rel = "noopener noreferrer";
+            actions.appendChild(open);
+        }
         const add = (label, cls, action) => {
             const node = button(label, cls, action);
             node.disabled = projectBusy;
