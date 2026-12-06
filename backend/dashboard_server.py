@@ -123,7 +123,7 @@ def refresh_plugin_links():
 
     # Add projects discovered from local oc_tunneled_component manifests.
     try:
-        local_data = collect_custom_projects(force=False)
+        local_data = collect_custom_projects(force=True)
         projects = local_data.get("projects", []) if isinstance(local_data, dict) else []
 
         for project in projects:
