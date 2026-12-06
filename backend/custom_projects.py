@@ -106,8 +106,13 @@ def check_github(owner, repo, branch, local_commit):
         }
 
 
-def discover_projects():
+def discover_projects(check_remote=False, previous_projects=None):
     projects = []
+    previous_by_id = {
+        item.get("id"): item
+        for item in (previous_projects or [])
+        if isinstance(item, dict) and item.get("id")
+    }
     ignored = {
         ".git", "__pycache__", ".venv", "venv",
         ".opencreator-updater"
@@ -167,10 +172,20 @@ def discover_projects():
                 item["id"] and item["name"]
                 and repository and branch and local_commit
             ):
-                owner, repo = repository
-                item.update(
-                    check_github(owner, repo, branch, local_commit)
-                )
+                if check_remote:
+                    owner, repo = repository
+                    item.update(
+                        check_github(owner, repo, branch, local_commit)
+                    )
+                else:
+                    previous = previous_by_id.get(item["id"], {})
+                    for key in (
+                        "remote_reachable", "remote_commit",
+                        "remote_message", "updates_available",
+                        "local_ahead", "comparison_status", "error"
+                    ):
+                        if key in previous:
+                            item[key] = previous[key]
 
             projects.append(item)
 
@@ -180,18 +195,23 @@ def discover_projects():
     return projects
 
 
-def collect_custom_projects(force=False):
+def collect_custom_projects(force=False, check_remote=False):
     now = time.time()
 
     with _lock:
         if (
             not force
+            and not check_remote
             and _cache["projects"] is not None
             and now - _cache["time"] < CACHE_SECONDS
         ):
             return {"projects": _cache["projects"], "cached": True}
 
-        projects = discover_projects()
+        previous_projects = _cache["projects"] or []
+        projects = discover_projects(
+            check_remote=check_remote,
+            previous_projects=previous_projects,
+        )
         _cache["time"] = now
         _cache["projects"] = projects
 

@@ -146,6 +146,13 @@ def refresh_plugin_links():
 
 def plugin_links_loop():
     time.sleep(PLUGIN_LINKS_DELAY)
+
+    # One GitHub check after startup. Further checks are user-triggered.
+    try:
+        collect_custom_projects(force=True, check_remote=True)
+    except Exception as exc:
+        logging.warning("Initial GitHub check failed: %s", exc)
+
     while True:
         try:
             refresh_plugin_links()
@@ -345,7 +352,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
         if path == "/api/custom-projects":
             force = parse_qs(parsed_url.query).get("refresh", ["0"])[0] == "1"
-            data = collect_custom_projects(force=force)
+            data = collect_custom_projects(force=force, check_remote=force)
             self.send_data(
                 200,
                 json.dumps(data, ensure_ascii=False),
