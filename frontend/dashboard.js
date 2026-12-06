@@ -312,7 +312,11 @@
                 add("Force Update", "oc-pl-button danger", () => updateProject(project, true));
             }
         }
-        if (project.install) add("Install", "oc-pl-button", () => installProject(project));
+        // Install only when the project is not up to date: if it were not
+        // installed, it would not be on the dashboard at all.
+        const upToDate = project.remote_reachable && !project.dirty &&
+            !(project.updates_available > 0);
+        if (project.install && !upToDate) add("Install", "oc-pl-button", () => installProject(project));
         card.appendChild(actions);
         return card;
     }
