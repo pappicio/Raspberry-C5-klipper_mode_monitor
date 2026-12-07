@@ -72,7 +72,8 @@ NAVI_FILE = os.path.join(
 
 
 NOTIFIER_CFG = os.path.join(
-    os.path.expanduser("~"), "printer_data/config/oc_notifier.cfg"
+    os.path.expanduser("~"),
+    "printer_data/config/my-printer.cfg",
 )
 
 MAX_TOOLCHANGES_SIZE = 4096
@@ -290,28 +291,8 @@ def add_plugin_links(address):
 
 
 def update_notifier_url(address):
-    """Notifier tunneled integration: Klipper reads it at its next restart.
-
-    Klipper is not restarted here, a print may be running.
-    """
-    if not os.path.isfile(NOTIFIER_CFG):
-        return
-    with open(NOTIFIER_CFG, "r", encoding="utf-8", newline="") as f:
-        text = f.read()
-    new = re.sub(
-        r"(?m)^(backend_url:\s*http://)[A-Za-z0-9.-]+(:8888/)",
-        lambda m: m.group(1) + address + m.group(2), text
-    )
-    if new == text:
-        return
-    mode = stat.S_IMODE(os.stat(NOTIFIER_CFG).st_mode)
-    temp_path = NOTIFIER_CFG + ".tmp"
-    with open(temp_path, "w", encoding="utf-8", newline="") as f:
-        f.write(new)
-    os.chmod(temp_path, mode)
-    os.replace(temp_path, NOTIFIER_CFG)
-    log("oc_notifier.cfg updated: %s" % address)
-
+    """Notifier resolves the tunneled host dynamically; nothing to rewrite."""
+    return
 
 def mdns_host_monitor():
     global CREATOR_NAME
