@@ -1459,7 +1459,7 @@ class OpenCreatorHandler(FirmwareResHandler):
             path.startswith("/api/synchronization/")
             or path.startswith("/api/custom-projects/update/")
             or path.startswith("/api/custom-projects/install/")
-            or path in ("/api/screen/grumpy", "/api/screen/helix")
+            or path in ("/api/screen/grumpy", "/api/screen/helix", "/api/go-soc")
         ):
             if not self.check_access():
                 return

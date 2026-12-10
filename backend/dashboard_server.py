@@ -461,6 +461,25 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 threading.Timer(1, os._exit, args=(0,)).start()
             return
 
+        if path == "/api/go-soc":
+            try:
+                with urlopen(f"{CREATOR_API}/go_soc", timeout=15) as response:
+                    self.send_data(
+                        response.status,
+                        response.read(),
+                        response.headers.get(
+                            "Content-Type",
+                            "application/json; charset=utf-8",
+                        ),
+                    )
+            except (URLError, HTTPError, TimeoutError, OSError) as exc:
+                self.send_data(
+                    502,
+                    json.dumps({"success": False, "error": str(exc)}),
+                    "application/json; charset=utf-8",
+                )
+            return
+
         if path.startswith(sync_prefix):
             item = path[len(sync_prefix):]
             if item not in sync_items:
